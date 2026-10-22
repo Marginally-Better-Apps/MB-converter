@@ -94,8 +94,9 @@ struct OutputConfigForm: View {
                 }
             }
             .padding(18)
-            .background(Theme.surface.opacity(0.7))
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous).strokeBorder(Theme.separator, lineWidth: 0.75))
 
             Button {
                 Haptics.impact(.medium)
@@ -103,10 +104,10 @@ struct OutputConfigForm: View {
             } label: {
                 Text("Convert")
                     .font(.headline)
-                    .foregroundStyle(Theme.background)
-                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .foregroundStyle(Theme.onPrimary)
+                    .frame(maxWidth: .infinity, minHeight: 52)
                     .background(Theme.primary)
-                    .clipShape(Capsule())
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
             }
             .accessibilityLabel("Convert")
             .transition(.opacity.combined(with: .move(edge: .top)))
@@ -255,11 +256,11 @@ struct OutputConfigForm: View {
                 .font(.caption.weight(.semibold))
         }
         .font(.subheadline.weight(.semibold))
-        .foregroundStyle(Theme.background)
+        .foregroundStyle(Theme.primary)
         .padding(.horizontal, 14)
-        .frame(minHeight: 42)
-        .background(Theme.primary)
-        .clipShape(Capsule())
+        .frame(minHeight: 40)
+        .background(Theme.primary.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
         .accessibilityLabel(accessibility)
     }
 

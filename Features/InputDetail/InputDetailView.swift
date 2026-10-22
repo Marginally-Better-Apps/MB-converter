@@ -109,6 +109,34 @@ struct InputDetailView: View {
         }
         .navigationTitle("Convert")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { moreToolsMenu }
+        }
+    }
+
+    /// Hands this file to the tools layer (remove background, trim, make a GIF…).
+    @ViewBuilder
+    private var moreToolsMenu: some View {
+        let media = viewModel.media
+        if let format = FileFormat(url: media.url) ?? FileFormat(fileExtension: media.containerFormat) {
+            let tools = ToolCatalog.tools(accepting: format).filter { !$0.opensMediaConverter }
+            if !tools.isEmpty {
+                Menu {
+                    ForEach(tools.prefix(14)) { tool in
+                        Button {
+                            if let input = try? ToolInputFile(url: media.url, displayName: media.originalFilename, format: format) {
+                                path.append(.tool(tool.id, inputs: [input]))
+                            }
+                        } label: {
+                            Label(tool.title, systemImage: tool.symbol)
+                        }
+                    }
+                } label: {
+                    Label("More Tools", systemImage: "wand.and.stars")
+                }
+                .accessibilityLabel("More tools for this file")
+            }
+        }
     }
 
     @ViewBuilder

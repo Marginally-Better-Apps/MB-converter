@@ -58,7 +58,25 @@ struct ImportService {
         "image/heic": "heic",
         "image/heif": "heic",
         "image/tiff": "tiff",
-        "image/avif": "avif"
+        "image/avif": "avif",
+        "image/svg+xml": "svg",
+        "application/pdf": "pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+        "application/vnd.oasis.opendocument.text": "odt",
+        "application/vnd.oasis.opendocument.spreadsheet": "ods",
+        "application/epub+zip": "epub",
+        "application/rtf": "rtf",
+        "text/rtf": "rtf",
+        "text/markdown": "md",
+        "text/csv": "csv",
+        "text/tab-separated-values": "tsv",
+        "application/json": "json",
+        "application/xml": "xml",
+        "text/xml": "xml",
+        "text/plain": "txt",
+        "application/zip": "zip"
     ]
 
     private struct PasteboardImageType {
@@ -287,7 +305,7 @@ struct ImportService {
             throw ImportError.networkFailed(error.localizedDescription)
         }
 
-        guard FormatMatrix.detectCategory(from: outputURL) != nil else {
+        guard FormatMatrix.detectCategory(from: outputURL) != nil || FileFormat(url: outputURL) != nil else {
             try? FileManager.default.removeItem(at: outputURL)
             throw ImportError.unsupportedType
         }

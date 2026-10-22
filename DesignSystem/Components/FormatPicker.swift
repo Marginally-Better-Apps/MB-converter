@@ -36,11 +36,11 @@ struct FormatPicker: View {
                     .font(.caption.weight(.semibold))
             }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.background)
+            .foregroundStyle(Theme.primary)
             .padding(.horizontal, 14)
-            .frame(minHeight: 42)
-            .background(Theme.primary)
-            .clipShape(Capsule())
+            .frame(minHeight: 40)
+            .background(Theme.primary.opacity(0.1))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
         }
         .disabled(isInteractionDisabled)
         .frame(maxWidth: .infinity, alignment: .leading)
