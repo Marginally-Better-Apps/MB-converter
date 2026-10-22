@@ -312,6 +312,11 @@ final class ImageConverter: Converter {
         return encoded
     }
 
+    /// Shared WebP encoder for the tools layer. `quality` is 0…1.
+    static func webPData(from image: CGImage, quality: Double) throws -> Data {
+        try ImageConverter().encodeWebPWithLibWebP(image: image, quality: quality)
+    }
+
     /// ffmpeg-kit **min** builds omit WebP muxers/encoders; use libwebp directly (SDWebImage/libwebp-Xcode).
     private func encodeWebPWithLibWebP(image: CGImage, quality: Double) throws -> Data {
         let raster = try rasterizeBGRAForWebP(image: image)
