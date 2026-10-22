@@ -10,7 +10,10 @@ enum SpreadsheetConverter {
         case .ods: workbook = try ODSFormat.read(url: url)
         case .json: workbook = try JSONTableFormat.read(url: url)
         case .xml: workbook = try XMLTableFormat.read(url: url)
-        case .docx, .odt, .html, .markdown, .pdf, .epub, .rtf, .pptx:
+        case .pdf:
+            let tables = try DocumentConverter.read(url, format: format).extractedTables()
+            workbook = tables.sheets.isEmpty ? try pdfTextColumns(url) : tables
+        case .docx, .odt, .html, .markdown, .epub, .rtf, .pptx:
             let tables = try DocumentConverter.read(url, format: format).extractedTables()
             guard !tables.sheets.isEmpty else {
                 throw DocumentError.empty("No tables were found in this \(format.displayName) file.")
@@ -20,6 +23,27 @@ enum SpreadsheetConverter {
             throw DocumentError.unsupportedFormat(format.displayName)
         }
         return workbook
+    }
+
+    /// PDFs rarely carry table structure, so lay text lines out as rows and split
+    /// columns wherever there's a wide horizontal gap (two or more spaces or a tab).
+    static func pdfTextColumns(_ url: URL) throws -> Workbook {
+        let document = try PDFToolkit.open(url)
+        var sheets: [Sheet] = []
+        for index in 0 ..< document.pageCount {
+            guard let page = document.page(at: index) else { continue }
+            let rows = PDFTextReader.lines(on: page).map { line -> [CellValue] in
+                line.plain
+                    .replacingOccurrences(of: "\t", with: "  ")
+                    .components(separatedBy: "  ")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .map(CellValue.inferred)
+            }.filter { !$0.isEmpty }
+            if !rows.isEmpty { sheets.append(Sheet(name: "Page \(index + 1)", rows: rows)) }
+        }
+        guard !sheets.isEmpty else { throw DocumentError.empty("No text was found in this PDF. Try Make Searchable (OCR) first.") }
+        return Workbook(sheets: sheets)
     }
 
     @MainActor
