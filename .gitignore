@@ -43,3 +43,6 @@ fastlane/test_output/
 .envrc
 # Gala Engine client state
 .gala/
+
+# Local Swift package checkouts (CI)
+.spm/

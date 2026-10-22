@@ -1,6 +1,6 @@
 # MB Converter — developer documentation
 
-Native **iOS / iPadOS** app to convert and compress video, audio, and images. Built with **SwiftUI**, **FFmpegKit** (LGPL), and native image pipelines (ImageIO / Core Image).
+Native **iOS / iPadOS** app with 100+ on-device tools for PDFs, documents, spreadsheets, images, video and audio. Built with **SwiftUI**, **PDFKit**, **Vision**, **Core Image**, **WebKit**, **FFmpegKit** (LGPL) and **ZIPFoundation**.
 
 | | |
 |---|---|
@@ -17,10 +17,60 @@ Native **iOS / iPadOS** app to convert and compress video, audio, and images. Bu
 - **Still images** via `ImageConverter` (including target-size passes)
 - Conversion **history** and share/save using the system share sheet (output stays in temp until the user saves)
 
+## Architecture of the tools layer
+
+```
+Core/
+├── Files/FileFormat.swift      Every format the tools understand + conversion targets
+├── Documents/                  Hub-and-spoke document engine (like Pandoc)
+│   ├── Model/                  RichDocument (headings, runs, lists, tables, images…) + export options
+│   ├── Readers/                DOCX, ODT, RTF, TXT, Markdown, HTML, EPUB, PPTX, PDF → RichDocument
+│   ├── Writers/                RichDocument → DOCX, ODT, RTF, TXT, Markdown, HTML, EPUB, PDF (WebKit)
+│   └── Support/                ZIP packages and a tiny XML DOM
+├── Spreadsheets/               Workbook model; XLSX, ODS, CSV/TSV, JSON, XML readers and writers
+├── PDF/                        PDFKit structure ops, stamping/overlays, compression, OCR, image conversion
+├── ImageTools/                 Core Image + Vision operations (pure CGImage → CGImage)
+├── MediaTools/                 FFmpeg command builders (pure, unit tested) + execution with encoder fallback
+└── Tools/
+    ├── ToolModel.swift         ToolDefinition, declarative ToolOption, inputs, editor state, outputs
+    ├── ConversionEngine.swift  Routes any source → target conversion
+    ├── ToolCatalog.swift       The full catalog, search and suggestions
+    └── Catalog/                Tool definitions by area (PDF, conversions, images, media, utilities)
+```
+
+Each tool is a `ToolDefinition`: accepted input formats, a list of declarative options (choice, toggle, slider, stepper, text, color, image), an optional visual editor (page organizer, PDF markup/signature, crop, media range) and an async `run` closure. `ToolView` renders any tool from that description, so adding a tool usually means adding one entry to a catalog file — no new UI.
+
+Notes:
+
+- WebKit renders Office files natively on iOS. “Keep original layout” PDF exports use that; “Use my settings” goes through `RichDocument` so page size, margins and typography apply.
+- The bundled FFmpeg `min` build can't infer muxers from extensions and has no GIF/image-sequence muxers, so `MediaToolkit` always passes `-f` and builds GIFs and frame grabs with AVFoundation + ImageIO instead.
+- Video re-encodes try `h264_videotoolbox` first and fall back to FFmpeg's built-in `mpeg4` encoder where VideoToolbox isn't available (for example, CI virtual machines).
+
+## Tests
+
+Swift Testing suites live in `Tests/` (fixtures in `Tests/Fixtures`). They cover every reader and writer with round trips, spreadsheet formats, PDF operations, image operations, FFmpeg command builders and real FFmpeg runs, plus an integration test that runs **every tool in the catalog** with its default options.
+
+```sh
+xcodebuild test -project Converter.xcodeproj -scheme Converter -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the suite on every pull request and also compiles a Release build for devices.
+
+### Debug deep links
+
+Debug builds accept launch arguments for jumping straight to a screen, which is handy for screenshots and QA:
+
+```sh
+xcrun simctl launch booted com.marginallybetter.converter -MBRoute tool:pdf.merge -MBInputs /path/a.pdf,/path/b.pdf
+xcrun simctl launch booted com.marginallybetter.converter -MBRoute tool:pdf.organize -MBInputs /path/a.pdf -MBEditor 1
+```
+
+Routes: `tab:<home|tools|history|settings>`, `category:<id>`, `tool:<tool id>`, `hub`, `media`, `result:<tool id>`.
+
 ## Requirements
 
-- Xcode 15+ (iOS 17 SDK)
-- Swift 5.9+
+- Xcode 16+ (the project uses synchronized folders and Swift Testing)
+- iOS 17+ deployment target
 
 ## Build
 
@@ -42,6 +92,7 @@ Resolved via Swift Package Manager (see the project’s **Package Dependencies**
 |---------|------|
 | [ffmpeg-kit-spm / `min.v5.1.2.6`](https://github.com/tylerjonesio/ffmpeg-kit-spm) | LGPL FFmpegKit bindings for FFmpeg 5.1.2. This app currently ships the `min` package, which does not include external codec libraries. |
 | [libwebp-Xcode](https://github.com/SDWebImage/libwebp-Xcode) | WebP support where used by the pipeline. |
+| [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) | Reading and writing ZIP containers (DOCX, XLSX, PPTX, ODT, ODS, EPUB, ZIP archives). MIT. |
 
 If you ship a binary, include notices required by **LGPL** (and any other licenses of linked libraries) in your app’s legal / credits screen; this repo’s **MIT license applies to the app source here**, not to FFmpeg itself.
 
@@ -68,7 +119,8 @@ External encoders such as `libvpx`, `libmp3lame`, `libvorbis`, and `libopus` are
 │   ├── IO/              Import, temp storage, history
 │   └── Models/          Shared types
 ├── DesignSystem/        Theme and reusable UI pieces
-├── Features/            Screens (Home, detail, config, processing, result, history)
+├── Features/            Screens (Home, Tools, tool runner + editors, file hub, media converter, history, settings)
+├── Tests/               Swift Testing suites and fixtures
 └── Converter.xcodeproj
 ```
 

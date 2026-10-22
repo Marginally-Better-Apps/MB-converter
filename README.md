@@ -1,6 +1,6 @@
 # MB Converter
 
-**Convert and compress** photos, video, and audio on your iPhone and iPad, one simple flow from choosing a format to picking where your file comes from. MB Converter is completely free and open source.
+**Convert, compress and edit** PDFs, documents, spreadsheets, photos, video and audio on your iPhone and iPad — more than 100 tools in one app. Everything runs on your device; nothing is uploaded. MB Converter is completely free and open source.
 
 ## Get the beta
 
@@ -29,7 +29,19 @@
   </tr>
 </table>
 
-## Supported formats
+## What it can do
+
+| Area | Tools |
+|------|-------|
+| **PDF** | Merge, split, organize pages (reorder, rotate, delete, duplicate, insert blank), rotate, delete or extract pages, compress, protect with a password, unlock, watermark (text or logo), page numbers, edit & annotate (text, images, highlights, shapes, white-out), sign, redact, crop or auto-trim, OCR (make searchable), flatten, grayscale, edit properties, reverse, remove blank pages, PDF ⇄ images, extract images |
+| **Documents** | Convert between PDF, Word (DOCX), OpenDocument (ODT), RTF, plain text, Markdown, HTML and EPUB; PowerPoint (PPTX) to PDF, images or Word; “keep original layout” or restyle with your own page size, margins, font, size, spacing and page numbers; write a new document from text |
+| **Spreadsheets & data** | Convert between Excel (XLSX), OpenDocument (ODS), CSV, TSV, JSON and XML; spreadsheet to PDF, HTML or Markdown tables; tables out of Word and PDF files; split and merge spreadsheets |
+| **Images** | Convert (JPEG, PNG, HEIC, WebP, TIFF, GIF, BMP), compress, resize, crop with aspect presets, rotate/flip/straighten, remove or replace background, blur faces, image to text (OCR), captions and watermarks, meme maker, borders, round/circle crop, filters and adjustments, pixelate or blur, upscale, split into a grid, combine/collage, images to GIF, strip location data, SVG to PNG |
+| **Video** | Compress to a target size, convert, extract audio, trim, video to GIF, mute, rotate/flip, change speed, reverse, loop, merge clips, add music, save frames as images |
+| **Audio** | Convert, trim, volume/normalize/fades, join tracks, change speed, reverse |
+| **Utilities** | QR code generator (links, text, Wi-Fi), create and open ZIP archives, web page to PDF or image |
+
+### Media formats
 
 | Files | Codecs we can read |
 |-------|--------------------|
@@ -37,22 +49,6 @@
 | Audio: MP3, M4A, WAV, AAC, FLAC, OGG, Opus, ALAC | AAC, MP3, FLAC, ALAC, Vorbis, Opus, PCM |
 | Photos: JPEG, PNG, HEIC, WebP, AVIF, TIFF | handled by iOS |
 | Animated: GIF | — |
-
-### What you can save out
-
-| Output | Codec used |
-|--------|------------|
-| MP4 (H.264) | H.264 |
-| MP4 (HEVC) | HEVC |
-| MOV | H.264 |
-| M4A | AAC |
-| AAC | AAC |
-| WAV | PCM 16-bit |
-| JPEG | — |
-| PNG | — |
-| HEIC | — |
-| WebP (still image) | — |
-| TIFF | — |
 
 ## For developers
 
