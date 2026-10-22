@@ -9,18 +9,18 @@ struct InputMetadataEditor: View {
     @FocusState private var focusedMetadataRowID: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 12) {
-                Text("Metadata")
-                    .font(.headline)
-                    .foregroundStyle(Theme.text)
-                Spacer()
-                CheckboxControl(
-                    title: "Remove all",
-                    isChecked: $viewModel.removeAllMetadata,
-                    font: .subheadline.weight(.medium)
-                )
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Metadata")
+
+            Toggle(isOn: $viewModel.removeAllMetadata) {
+                Label {
+                    Text("Remove All Metadata")
+                        .foregroundStyle(Theme.text)
+                } icon: {
+                    IconBadge(symbol: "eye.slash.fill", tint: .purple, size: 29)
+                }
             }
+            .tint(Theme.primary)
             .onChange(of: viewModel.removeAllMetadata) { _, isRemovingAll in
                 if !isRemovingAll, viewModel.metadataFieldRows.isEmpty, !viewModel.discoveredMetadataTags.isEmpty {
                     viewModel.resetMetadataRowsFromDiscovery()
@@ -36,16 +36,15 @@ struct InputMetadataEditor: View {
                 metadataBody
             } label: {
                 HStack(spacing: 8) {
-                    Text("Fields")
-                        .font(.subheadline.weight(.medium))
+                    Text("Edit Fields")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.text)
                     Text(fieldCountText)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.textMuted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Theme.background.opacity(0.5))
-                        .clipShape(Capsule())
+                        .background(Theme.fill, in: Capsule())
                 }
             }
             .tint(Theme.primary)
@@ -57,14 +56,7 @@ struct InputMetadataEditor: View {
             }
             dismissKeyboard()
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Theme.accent, lineWidth: 1)
-        )
+        .card()
     }
 
     @ViewBuilder
@@ -418,8 +410,7 @@ private struct MetadataSectionDisclosure<Content: View>: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.background.opacity(0.28))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Theme.well, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -596,20 +587,15 @@ private struct AddMetadataFieldMenu: View {
                         .foregroundStyle(Theme.textMuted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Theme.background.opacity(0.6))
-                        .clipShape(Capsule())
+                        .background(Theme.fill, in: Capsule())
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .frame(height: 44)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface)
+            .contentShape(Capsule())
+            .glassSurface(Capsule(), interactive: !items.isEmpty, fallback: items.isEmpty ? Theme.fill : Theme.primarySoft)
             .foregroundStyle(items.isEmpty ? Theme.textMuted : Theme.primary)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Theme.accent.opacity(0.65), lineWidth: 1)
-            )
         }
         .disabled(items.isEmpty || isInteractionDisabled)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -771,9 +757,9 @@ private struct MetadataFieldCard: View {
             }
 
             if row.isRemoved {
-                Text("Will be removed")
+                Label("Will be removed", systemImage: "trash")
                     .font(.footnote)
-                    .foregroundStyle(Theme.textMuted)
+                    .foregroundStyle(Theme.destructive)
                     .padding(.vertical, 8)
             } else {
                 HStack(spacing: 8) {
@@ -794,27 +780,21 @@ private struct MetadataFieldCard: View {
                             Image(systemName: "calendar")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.primary)
-                                .padding(6)
-                                .background(Theme.background.opacity(0.6))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .padding(7)
+                                .glassSurface(Circle(), interactive: true, fallback: Theme.primarySoft)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Choose date")
                     }
                 }
                 .padding(10)
-                .background(Theme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Theme.accent.opacity(0.65), lineWidth: 1)
-                )
+                .background(Theme.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.background.opacity(0.35))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Theme.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .opacity(row.isRemoved ? 0.7 : 1)
         .sheet(isPresented: $isDatePickerPresented) {
             DateTimePickerSheet(
                 date: $pickerDate,
@@ -982,12 +962,7 @@ private struct MetadataLocationCard: View {
                 .foregroundStyle(Theme.textMuted)
         }
         .padding(12)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Theme.accent.opacity(0.65), lineWidth: 1)
-        )
+        .background(Theme.well, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .sheet(isPresented: $isEditorPresented) {
             LocationEditorSheet(coordinate: $coordinate)
         }
@@ -1061,8 +1036,7 @@ private struct LocationEditorSheet: View {
                     .textInputAutocapitalization(.words)
                     .autocorrectionDisabled()
                     .padding(12)
-                    .background(Theme.background.opacity(0.6))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .glassSurface(Capsule(), fallback: Theme.fill)
                     .padding(.horizontal)
 
                 if !search.results.isEmpty {
@@ -1090,8 +1064,7 @@ private struct LocationEditorSheet: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 8)
                                     .frame(width: 220, alignment: .leading)
-                                    .background(Theme.background.opacity(0.55))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .glassSurface(RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: true)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1423,11 +1396,13 @@ private struct CheckboxControl: View {
 
     var body: some View {
         Button {
+            Haptics.selection()
             isChecked.toggle()
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: isChecked ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(isChecked ? Theme.primary : Theme.textMuted)
+                Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isChecked ? Theme.destructive : Theme.textTertiary)
+                    .contentTransition(.symbolEffect(.replace))
                 Text(title)
                     .font(font)
                     .foregroundStyle(Theme.text)

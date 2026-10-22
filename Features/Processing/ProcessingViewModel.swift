@@ -57,6 +57,34 @@ final class ProcessingViewModel {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// Live encoder readouts as label/value pairs for the stats grid.
+    var liveStatItems: [FactItem] {
+        guard let s = liveStats else { return [] }
+        var items: [FactItem] = []
+        if let speed = s.speed.flatMap(Self.formatSpeed) {
+            items.append(FactItem(label: "Speed", value: speed.replacingOccurrences(of: "Speed ", with: "")))
+        }
+        if let fps = s.fps, fps.isFinite, fps > 0 {
+            items.append(FactItem(label: "Encode FPS", value: String(format: "%.0f", fps)))
+        }
+        if let frame = s.frame {
+            items.append(FactItem(label: "Frame", value: frame.formatted()))
+        }
+        if let time = s.time.flatMap(Self.formatTime) {
+            items.append(FactItem(label: "Position", value: time.replacingOccurrences(of: "Time ", with: "")))
+        }
+        // The analysis pass writes to a null muxer, so size/bitrate readouts are meaningless there.
+        let isAnalysisPass = showTwoPassProgress && progress < 0.45
+        guard !isAnalysisPass else { return items }
+        if let size = s.encodedSize.flatMap(Self.formatEncodedSize), !size.contains("-") {
+            items.append(FactItem(label: "Written", value: size.replacingOccurrences(of: "Output ", with: "")))
+        }
+        if let bitrate = s.throughputBitrate.flatMap(Self.formatBitrate) {
+            items.append(FactItem(label: "Bitrate", value: bitrate.replacingOccurrences(of: "Bitrate ", with: "")))
+        }
+        return items
+    }
+
     private static func formatBitrate(_ raw: String) -> String? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !value.isEmpty, value != "n/a" else { return nil }

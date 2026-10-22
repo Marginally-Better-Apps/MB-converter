@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum AppColorMode: String {
     case system
@@ -9,6 +10,17 @@ enum AppColorMode: String {
         switch self {
         case .system:
             nil
+        case .light:
+            .light
+        case .dark:
+            .dark
+        }
+    }
+
+    var userInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system:
+            .unspecified
         case .light:
             .light
         case .dark:

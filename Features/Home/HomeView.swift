@@ -7,133 +7,72 @@ struct HomeView: View {
     @Binding var path: [AppRoute]
     var constrainedWidth = true
 
-    @AppStorage("appColorMode") private var appColorModeRawValue = AppColorMode.system.rawValue
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel = HomeViewModel()
+    @State private var history = ConversionHistoryStore.shared
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var isFileImporterPresented = false
     @State private var isLinkImportPresented = false
     @State private var linkURLText = ""
     @State private var isSettingsPresented = false
-    @State private var themeSelection: ThemeSelection = .light
-    @State private var isConfirmDisableSavedHistoryPresented = false
+    @State private var isDropTargeted = false
     @State private var pasteboardRefreshTimer = Timer.publish(every: 0.6, on: .main, in: .common).autoconnect()
-    @AppStorage(ConversionHistoryUserDefaults.isEnabledKey) private var conversionHistoryEnabled = false
-
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
-        @Bindable var viewModel = viewModel
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                sourceGrid
 
-        ZStack(alignment: .top) {
-            Theme.background.ignoresSafeArea()
-
-            homeAtmosphere
-                .allowsHitTesting(false)
-
-            VStack(spacing: 16) {
-                header
-
-                capabilityStrip
-
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(spacing: 14) {
-                        LazyVGrid(columns: gridColumns, spacing: 14) {
-                            PhotosPicker(
-                                selection: $selectedPhotoItem,
-                                matching: .any(of: [.images, .videos]),
-                                preferredItemEncoding: .current
-                            ) {
-                                importButtonLabel("Photo Album", systemImage: "photo.on.rectangle", style: .tonal)
-                            }
-                            .buttonStyle(.plain)
-                            .simultaneousGesture(TapGesture().onEnded { Haptics.impact(.light) })
-                            .disabled(viewModel.isImporting)
-                            .accessibilityLabel("Import from Photos")
-
-                            Button {
-                                Haptics.impact(.light)
-                                isFileImporterPresented = true
-                            } label: {
-                                importButtonLabel("Files", systemImage: "folder", style: .tonal)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(viewModel.isImporting)
-                            .accessibilityLabel("Import from Files")
-                        }
-
-                        HStack(spacing: 14) {
-                            Button {
-                                Haptics.impact(.light)
-                                linkURLText = ""
-                                isLinkImportPresented = true
-                            } label: {
-                                importButtonLabel("From link", systemImage: "link", style: .tonal)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(viewModel.isImporting)
-                            .accessibilityLabel("Import file from web link")
-                            .accessibilityHint("Downloads a supported media file up to 150 megabytes.")
-
-                            Button {
-                                Haptics.impact(.light)
-                                Task { await importPasteboard() }
-                            } label: {
-                                importButtonLabel(
-                                    viewModel.pasteboardImportLabel.map { "Paste\n(\($0))" } ?? "Paste from clipboard",
-                                    systemImage: "doc.on.clipboard",
-                                    style: .tonal
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(viewModel.pasteboardImportLabel == nil || viewModel.isImporting)
-                            .opacity(viewModel.pasteboardImportLabel == nil ? 0.45 : 1)
-                            .accessibilityLabel(
-                                viewModel.pasteboardImportLabel.map { "Paste \($0) from clipboard" } ?? "Paste from clipboard"
-                            )
-                        }
-                    }
-                    .padding(.top, 10)
+                if !history.entries.isEmpty {
+                    recentSection
                 }
 
-                if viewModel.isImporting {
-                    importStatusView
+                VStack(alignment: .leading, spacing: 14) {
+                    SectionHeader(title: "Formats")
+                    formatCatalog
                 }
             }
-            .frame(maxWidth: constrainedWidth ? 480 : .infinity)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.horizontal, 24)
-            .padding(.top, 24)
-            .padding(.bottom, 20)
+            .frame(maxWidth: constrainedWidth ? 560 : .infinity)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Theme.Spacing.screen)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(AmbientBackground())
+        .overlay {
+            if isDropTargeted {
+                dropOverlay
+                    .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if viewModel.isImporting {
+                importStatusView
+                    .padding(.horizontal, Theme.Spacing.screen)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: viewModel.isImporting)
+        .animation(.easeInOut(duration: 0.18), value: isDropTargeted)
         .navigationTitle("MB Converter")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button {
                     Haptics.impact(.light)
                     isSettingsPresented = true
                 } label: {
-                    Image(systemName: "gearshape.fill")
-                        .symbolRenderingMode(.hierarchical)
+                    Image(systemName: "gearshape")
                 }
-                .accessibilityLabel("Open settings")
-            }
-            ToolbarItem(placement: .principal) {
-                Text("MB Converter")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(Theme.text)
+                .accessibilityLabel("Settings")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    Haptics.impact(.light)
-                    ConversionHistoryStore.shared.refreshForCurrentSettings()
-                    path.append(.history)
+                    openHistory()
                 } label: {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.headline.weight(.semibold))
-                        .symbolRenderingMode(.hierarchical)
                 }
                 .accessibilityLabel("Conversion history")
             }
@@ -169,12 +108,15 @@ struct HomeView: View {
         }
         .onAppear {
             viewModel.refreshPasteboard()
+            history.refreshForCurrentSettings()
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first else { return false }
             Haptics.impact(.medium)
             Task { await importFile(url) }
             return true
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
         }
         .alert("Import Failed", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
@@ -187,11 +129,12 @@ struct HomeView: View {
         } message: {
             Text(viewModel.errorMessage ?? "Please try again.")
         }
-        .alert("Import from link", isPresented: $isLinkImportPresented) {
-            TextField("", text: $linkURLText)
+        .alert("Import from Link", isPresented: $isLinkImportPresented) {
+            TextField("https://example.com/video.mp4", text: $linkURLText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
+                .textContentType(.URL)
             Button("Cancel", role: .cancel) {
                 Haptics.impact(.light)
                 linkURLText = ""
@@ -202,191 +145,176 @@ struct HomeView: View {
                 linkURLText = ""
                 Task { await importFromRemoteLink(text) }
             }
-        } message: {
-            Text("The file must be a supported format and 150 MB or smaller. Use a direct link to the file when possible.")
         }
         .sheet(isPresented: $isSettingsPresented) {
-            settingsView
-                .presentationDetents([.medium])
+            SettingsView()
                 .presentationDragIndicator(.visible)
         }
     }
 
-    // MARK: - Atmosphere
+    // MARK: - Sources
 
-    private var homeAtmosphere: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Theme.secondary.opacity(colorScheme == .dark ? 0.14 : 0.22),
-                    Theme.background
-                ],
-                startPoint: .topLeading,
-                endPoint: .center
-            )
-            .ignoresSafeArea()
-
-            Circle()
-                .fill(Theme.primary.opacity(colorScheme == .dark ? 0.1 : 0.06))
-                .frame(width: 320, height: 320)
-                .offset(x: 140, y: -120)
-                .blur(radius: 28)
-
-            Circle()
-                .fill(Theme.secondary.opacity(0.35))
-                .frame(width: 220, height: 220)
-                .offset(x: -130, y: 220)
-                .blur(radius: 20)
-
-            RoundedRectangle(cornerRadius: 100, style: .continuous)
-                .fill(Theme.accent.opacity(colorScheme == .dark ? 0.35 : 0.12))
-                .frame(width: 180, height: 90)
-                .rotationEffect(.degrees(-12))
-                .offset(x: 80, y: 400)
-                .blur(radius: 16)
-        }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        VStack(spacing: 20) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Theme.secondary.opacity(0.45), Theme.primary.opacity(0.2)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 72, height: 72)
-                    .overlay {
-                        Circle()
-                            .stroke(Theme.accent.opacity(0.5), lineWidth: 1)
-                    }
-
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 30, weight: .semibold, design: .rounded))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(Theme.primary)
+    private var sourceGrid: some View {
+        GlassGroup(spacing: 12) {
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+            spacing: 12
+        ) {
+            PhotosPicker(
+                selection: $selectedPhotoItem,
+                matching: .any(of: [.images, .videos]),
+                preferredItemEncoding: .current
+            ) {
+                SourceTile(title: "Photos", symbol: "photo.on.rectangle.angled", tint: .blue)
             }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded { Haptics.impact(.light) })
+            .accessibilityLabel("Import from Photos")
 
-            VStack(spacing: 10) {
-                Text("Convert & Compress")
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.text)
-                    .multilineTextAlignment(.center)
-
-                Text("Photos, video, audio, and clipboard — all in one flow.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textMuted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
+            Button {
+                Haptics.impact(.light)
+                isFileImporterPresented = true
+            } label: {
+                SourceTile(title: "Files", symbol: "folder.fill", tint: .cyan)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Import from Files")
 
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [Theme.accent.opacity(0), Theme.primary, Theme.accent.opacity(0)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
+            Button {
+                Haptics.impact(.light)
+                linkURLText = ""
+                isLinkImportPresented = true
+            } label: {
+                SourceTile(title: "Link", symbol: "link", tint: .green)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Import file from web link")
+            .accessibilityHint("Downloads a supported media file up to 150 megabytes.")
+
+            Button {
+                Haptics.impact(.light)
+                Task { await importPasteboard() }
+            } label: {
+                SourceTile(
+                    title: viewModel.pasteboardImportLabel.map { "Paste \($0)" } ?? "Paste",
+                    symbol: "doc.on.clipboard.fill",
+                    tint: .orange,
+                    isAvailable: viewModel.pasteboardImportLabel != nil
                 )
-                .frame(height: 2)
-                .frame(maxWidth: 200)
-                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.pasteboardImportLabel == nil)
+            .accessibilityLabel(
+                viewModel.pasteboardImportLabel.map { "Paste \($0) from clipboard" } ?? "Paste from clipboard"
+            )
+        }
+        }
+        .disabled(viewModel.isImporting)
+    }
+
+    // MARK: - Recent
+
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Recent") {
+                Button("See All") { openHistory() }
+                    .font(.subheadline.weight(.semibold))
+                    .glassButtonStyle()
+                    .controlSize(.small)
+                    .tint(Theme.primary)
+            }
+
+            VStack(spacing: 0) {
+                let recent = Array(history.entries.prefix(3))
+                ForEach(recent) { entry in
+                    Button {
+                        Haptics.impact(.light)
+                        path.append(.result(entry.input, entry.config, entry.result, fromHistory: true))
+                    } label: {
+                        HistoryRowContent(entry: entry, thumbnailSize: 46)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.pressable)
+
+                    if entry.id != recent.last?.id {
+                        Divider().padding(.leading, 74)
+                    }
+                }
+            }
+            .glassSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         }
     }
 
-    private var capabilityStrip: some View {
-        CapabilityTicker(items: HomeCapability.items)
-            .frame(height: 40)
+    // MARK: - Formats
+
+    private var formatCatalog: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let groups = FormatCatalogGroup.all
+            ForEach(groups) { group in
+                HStack(alignment: .top, spacing: 14) {
+                    IconBadge(symbol: group.category.symbol, tint: group.category.tint, size: 32)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(group.category.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                        FlowLayout(spacing: 6, lineSpacing: 6) {
+                            ForEach(group.formats) { format in
+                                CapsuleTag(text: format.shortName + (format == .mp4_hevc ? " HEVC" : ""), tint: group.category.tint)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(14)
+                .accessibilityElement(children: .combine)
+
+                if group.id != groups.last?.id {
+                    Divider().padding(.leading, 60)
+                }
+            }
+        }
+        .glassSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
     }
 
-    // MARK: - Import controls
+    // MARK: - Overlays
+
+    private var dropOverlay: some View {
+        ZStack {
+            Theme.primary.opacity(0.08).ignoresSafeArea()
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Theme.primary, style: StrokeStyle(lineWidth: 2.5, dash: [10, 8]))
+                .padding(16)
+            VStack(spacing: 12) {
+                Image(systemName: "arrow.down.doc.fill")
+                    .font(.system(size: 44, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                Text("Drop to Import")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+            }
+            .padding(28)
+            .floatingGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+        .allowsHitTesting(false)
+    }
 
     @ViewBuilder
     private var importStatusView: some View {
         if let progress = viewModel.remoteDownloadProgress {
             DownloadProgressPrompt(progress: progress)
         } else {
-            ProgressView("Importing...")
-                .tint(Theme.primary)
-                .foregroundStyle(Theme.text)
-        }
-    }
-
-    private enum ImportButtonStyle {
-        case filled, outlined, tonal
-    }
-
-    private var gridColumns: [GridItem] {
-        [
-            GridItem(.flexible(), spacing: 14),
-            GridItem(.flexible(), spacing: 14)
-        ]
-    }
-
-    @ViewBuilder
-    private func importButtonLabel(
-        _ title: String,
-        systemImage: String,
-        style: ImportButtonStyle
-    ) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: systemImage)
-                .font(.title2)
-            Text(title)
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, minHeight: style == .tonal ? 88 : 120)
-        .padding(12)
-        .modifier(ImportButtonChrome(style: style, colorScheme: colorScheme))
-    }
-
-    private struct ImportButtonChrome: ViewModifier {
-        let style: ImportButtonStyle
-        let colorScheme: ColorScheme
-
-        func body(content: Content) -> some View {
-            switch style {
-            case .filled:
-                content
-                    .foregroundStyle(Theme.background)
-                    .background(Theme.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            case .outlined:
-                content
-                    .foregroundStyle(Theme.primary)
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(Theme.accent, lineWidth: colorScheme == .dark ? 1 : 1.5)
-                    }
-            case .tonal:
-                content
-                    .foregroundStyle(Theme.primary)
-                    .background(
-                        LinearGradient(
-                            colors: [
-                                Theme.secondary.opacity(0.35),
-                                Theme.secondary.opacity(0.2)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(Theme.accent.opacity(0.3), lineWidth: 1)
-                    }
+            HStack(spacing: 12) {
+                ProgressView()
+                    .tint(Theme.primary)
+                Text("Preparing your file…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .floatingGlass(in: Capsule())
         }
     }
 
@@ -394,10 +322,10 @@ struct HomeView: View {
         let progress: RemoteDownloadProgress
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Label("Downloading from link", systemImage: "arrow.down.circle.fill")
-                        .font(.headline)
+                    Label("Downloading", systemImage: "arrow.down.circle.fill")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.text)
 
                     Spacer()
@@ -407,6 +335,7 @@ struct HomeView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.primary)
                             .monospacedDigit()
+                            .contentTransition(.numericText())
                     }
                 }
 
@@ -419,18 +348,13 @@ struct HomeView: View {
                     )
 
                 Text(byteText)
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(Theme.textMuted)
                     .monospacedDigit()
             }
             .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Theme.accent.opacity(0.35), lineWidth: 1)
-            }
+            .frame(maxWidth: 480)
+            .floatingGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
 
         private var byteText: String {
@@ -452,6 +376,14 @@ struct HomeView: View {
             formatter.countStyle = .file
             return formatter
         }()
+    }
+
+    // MARK: - Actions
+
+    private func openHistory() {
+        Haptics.impact(.light)
+        ConversionHistoryStore.shared.refreshForCurrentSettings()
+        path.append(.history)
     }
 
     private func handleFileImporter(_ result: Result<[URL], Error>) {
@@ -489,104 +421,6 @@ struct HomeView: View {
         }
     }
 
-    private var settingsView: some View {
-        NavigationStack {
-            Form {
-                Section("Appearance") {
-                    Picker("Theme", selection: $themeSelection) {
-                        ForEach(ThemeSelection.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section("History") {
-                    Toggle("Save conversion history", isOn: conversionHistoryEnabledBinding)
-                }
-
-                Section("App") {
-                    HStack {
-                        Text("Name")
-                        Spacer()
-                        Text("Marginally Better Converter")
-                            .foregroundStyle(Theme.textMuted)
-                    }
-                    HStack {
-                        Text("Version")
-                        Spacer()
-                        Text("1.0")
-                            .foregroundStyle(Theme.textMuted)
-                    }
-                    Button {
-                        Haptics.impact(.light)
-                        if let url = URL(string: "https://github.com/Marginally-Better-Apps/MB-converter") {
-                            openURL(url)
-                        }
-                    } label: {
-                        Label("GitHub", systemImage: "link.circle.fill")
-                            .font(.body.weight(.semibold))
-                    }
-                }
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .preferredColorScheme(themeSelection.colorScheme)
-            .alert("Switch to session-only history?", isPresented: $isConfirmDisableSavedHistoryPresented) {
-                Button("Cancel", role: .cancel) {}
-                Button("Switch", role: .destructive) {
-                    Haptics.warning()
-                    ConversionHistoryStore.shared.clearPersistedHistory()
-                    conversionHistoryEnabled = false
-                    ConversionHistoryStore.shared.refreshForCurrentSettings()
-                }
-            } message: {
-                Text(
-                    "Turning off saved history removes every saved conversion from this device at once. "
-                    + "Afterward, History only keeps items from this session until you quit and reopen the app."
-                )
-            }
-            .onAppear {
-                themeSelection = resolvedThemeSelection
-            }
-            .onChange(of: themeSelection) { _, selection in
-                let newValue = AppColorMode(colorScheme: selection.colorScheme).rawValue
-                if appColorModeRawValue != newValue {
-                    Haptics.selection()
-                    appColorModeRawValue = newValue
-                }
-            }
-            .onChange(of: appColorModeRawValue) { _, _ in
-                themeSelection = resolvedThemeSelection
-            }
-        }
-    }
-
-    private var resolvedThemeSelection: ThemeSelection {
-        switch AppColorMode(rawValue: appColorModeRawValue) {
-        case .light?:
-            .light
-        case .dark?:
-            .dark
-        default:
-            colorScheme == .dark ? .dark : .light
-        }
-    }
-
-    private var conversionHistoryEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { conversionHistoryEnabled },
-            set: { newValue in
-                if conversionHistoryEnabled, !newValue {
-                    isConfirmDisableSavedHistoryPresented = true
-                    return
-                }
-                conversionHistoryEnabled = newValue
-                ConversionHistoryStore.shared.refreshForCurrentSettings()
-            }
-        )
-    }
-
     private static var allowedContentTypes: [UTType] {
         [
             .image,
@@ -601,172 +435,111 @@ struct HomeView: View {
     }
 }
 
-private enum ThemeSelection: String, CaseIterable, Identifiable {
-    case light
-    case dark
+// MARK: - Source tile
 
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .light:
-            "Light"
-        case .dark:
-            "Dark"
-        }
-    }
-
-    var colorScheme: ColorScheme {
-        switch self {
-        case .light:
-            .light
-        case .dark:
-            .dark
-        }
-    }
-}
-
-// MARK: - Capability ticker
-
-private struct HomeCapability: Identifiable {
-    var id: String { title }
+private struct SourceTile: View {
     let title: String
     let symbol: String
-
-    init(title: String, symbol: String) {
-        self.title = title
-        self.symbol = symbol
-    }
-
-    static var items: [HomeCapability] {
-        let exposed = Set(exposedOutputFormats.filter { CodecCapability.canEncode($0) })
-        return displayOrder
-            .filter { exposed.contains($0) }
-            .compactMap(HomeCapability.init(format:))
-    }
-
-    /// Export-only and registry-driven, so the strip matches formats the current build can produce.
-    private static var exposedOutputFormats: [OutputFormat] {
-        [
-            .video,
-            .audio,
-            .image,
-            .animatedImage
-        ].flatMap { FormatMatrix.allowedOutputs(for: $0) }
-    }
-
-    private static let displayOrder: [OutputFormat] = [
-        .jpg, .png, .heic, .webpImage, .tiff, .gif,
-        .mp4_h264, .mov, .webm, .mp4_hevc,
-        .mp3, .m4a, .wav, .aac, .flac, .ogg, .opus
-    ]
-
-    private init?(format: OutputFormat) {
-        switch format {
-        case .jpg:
-            self.init(title: "JPEG", symbol: "photo")
-        case .png:
-            self.init(title: "PNG", symbol: "photo.fill")
-        case .heic:
-            self.init(title: "HEIC", symbol: "camera.aperture")
-        case .webpImage:
-            self.init(title: "WEBP", symbol: "wand.and.stars")
-        case .tiff:
-            self.init(title: "TIFF", symbol: "doc.richtext")
-        case .gif:
-            self.init(title: "GIF", symbol: "photo.on.rectangle.angled")
-        case .mp4_h264:
-            self.init(title: "MP4", symbol: "film")
-        case .mp4_hevc:
-            self.init(title: "HEVC", symbol: "film.stack")
-        case .mov:
-            self.init(title: "MOV", symbol: "video")
-        case .webm:
-            self.init(title: "WEBM", symbol: "play.rectangle")
-        case .mp3:
-            self.init(title: "MP3", symbol: "music.note")
-        case .m4a:
-            self.init(title: "M4A", symbol: "waveform")
-        case .wav:
-            self.init(title: "WAV", symbol: "hifispeaker")
-        case .aac:
-            self.init(title: "AAC", symbol: "dot.radiowaves.left.and.right")
-        case .flac:
-            self.init(title: "FLAC", symbol: "music.quarternote.3")
-        case .ogg:
-            self.init(title: "OGG", symbol: "circle.grid.2x2")
-        case .opus:
-            self.init(title: "OPUS", symbol: "waveform.path")
-        }
-    }
-}
-
-private struct CapabilityTicker: View {
-    let items: [HomeCapability]
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var rowWidth: CGFloat = 1
-
-    private let spacing: CGFloat = 10
-    private let speed: CGFloat = 24 // points per second
+    let tint: Color
+    var isAvailable = true
 
     var body: some View {
-        GeometryReader { proxy in
-            let cycleWidth = max(rowWidth + spacing, 1)
-
-            TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
-                let elapsed = timeline.date.timeIntervalSinceReferenceDate
-                let offset = CGFloat(elapsed) * speed
-                let normalizedOffset = offset.truncatingRemainder(dividingBy: cycleWidth)
-
-                HStack(spacing: spacing) {
-                    chipRow
-                    chipRow
-                }
-                .offset(x: -normalizedOffset)
-                .frame(width: proxy.size.width + cycleWidth, alignment: .leading)
-                .clipped()
-            }
+        HStack(spacing: 12) {
+            IconBadge(symbol: symbol, tint: isAvailable ? tint : .gray, size: 36)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(isAvailable ? Theme.text : Theme.textMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .glassSurface(
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous),
+            interactive: isAvailable
+        )
     }
+}
 
-    private var chipRow: some View {
-        HStack(spacing: spacing) {
-            ForEach(items) { item in
-                Label(item.title, systemImage: item.symbol)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .labelStyle(.titleAndIcon)
-                    .foregroundStyle(Theme.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .background(Theme.surface.opacity(colorScheme == .dark ? 0.9 : 0.72))
-                    .clipShape(Capsule())
-                    .overlay {
-                        Capsule()
-                            .stroke(Theme.accent.opacity(colorScheme == .dark ? 0.55 : 0.22), lineWidth: 1)
-                    }
-            }
-        }
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .preference(key: CapabilityRowWidthPreferenceKey.self, value: proxy.size.width)
-            }
-        }
-        .onPreferenceChange(CapabilityRowWidthPreferenceKey.self) { width in
-            guard width > 0 else { return }
-            rowWidth = width
+// MARK: - Format catalog
+
+private struct FormatCatalogGroup: Identifiable {
+    let category: MediaCategory
+    let formats: [OutputFormat]
+    var id: MediaCategory { category }
+
+    /// Registry-driven so the list only shows formats the bundled encoders can produce.
+    static var all: [FormatCatalogGroup] {
+        let exposed = Set(
+            [MediaCategory.video, .audio, .image, .animatedImage]
+                .flatMap { FormatMatrix.allowedOutputs(for: $0) }
+                .filter { CodecCapability.canEncode($0) }
+        )
+        let order: [OutputFormat] = [
+            .mp4_h264, .mp4_hevc, .mov, .webm,
+            .m4a, .aac, .mp3, .wav, .flac, .ogg, .opus,
+            .jpg, .png, .heic, .webpImage, .tiff,
+            .gif
+        ]
+        return [MediaCategory.video, .audio, .image, .animatedImage].compactMap { category in
+            let formats = order.filter { exposed.contains($0) && $0.category == category }
+            return formats.isEmpty ? nil : FormatCatalogGroup(category: category, formats: formats)
         }
     }
 }
 
-private struct CapabilityRowWidthPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 1
+// MARK: - Shared history row
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+/// Thumbnail + filename + output summary. Shared by Home's Recent list and History.
+struct HistoryRowContent: View {
+    let entry: ConversionHistoryEntry
+    var thumbnailSize: CGFloat = 56
+
+    var body: some View {
+        HStack(spacing: 14) {
+            MediaThumbnail(url: entry.result.url, category: entry.result.outputFormat.category)
+                .frame(width: thumbnailSize, height: thumbnailSize)
+                .clipShape(RoundedRectangle(cornerRadius: thumbnailSize * 0.24, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.input.originalFilename)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Text(entry.result.outputFormat.displayName)
+                    Text("·")
+                    Text(MetadataFormatter.bytes(entry.result.sizeOnDisk))
+                    if let saved = savingsText {
+                        Text(saved)
+                            .foregroundStyle(Theme.success)
+                            .fontWeight(.semibold)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(Theme.textMuted)
+                .lineLimit(1)
+                Text(entry.createdAt, format: .relative(presentation: .named))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textTertiary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var savingsText: String? {
+        guard entry.input.sizeOnDisk > 0 else { return nil }
+        let change = 1 - Double(entry.result.sizeOnDisk) / Double(entry.input.sizeOnDisk)
+        let percent = Int(change * 100)
+        return percent > 0 ? "−\(percent)%" : nil
     }
 }
 

@@ -23,102 +23,48 @@ struct ResultView: View {
         self._viewModel = State(initialValue: ResultViewModel(input: input, config: config, result: result))
     }
 
+    @State private var toastMessage: String?
+    @State private var didAppear = false
+
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
+        ScrollView {
+            VStack(spacing: 16) {
+                successHeader
+                    .padding(.top, 4)
 
-            ScrollView {
-                VStack(spacing: 20) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Button {
-                            Haptics.impact(.light)
-                            renameDraft = viewModel.editableBaseName
-                            isRenamePromptPresented = true
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(viewModel.exportFilename)
-                                    .font(.headline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Image(systemName: "pencil")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundStyle(Theme.text)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Rename output file")
+                savingsCard
 
-                        HStack(alignment: .center, spacing: 20) {
-                        MediaPreview(
-                            url: viewModel.result.url,
-                            category: viewModel.result.outputFormat.category,
-                            compact: true,
-                            showsChrome: false
-                        )
-                        .frame(minWidth: 200, idealWidth: 260, maxWidth: 320)
-
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(MetadataFormatter.summaryRows(for: viewModel.result)) { row in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(row.label)
-                                            .font(.caption)
-                                            .foregroundStyle(Theme.textMuted)
-                                        Text(row.value)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(Theme.text)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(Theme.accent, lineWidth: 1)
-                    )
-
-                    Text(viewModel.comparisonText)
-                        .font(.headline)
-                        .foregroundStyle(Theme.primary)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Theme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-
-                    actionRow
-                }
-                .frame(maxWidth: 1100)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
+                fileCard
             }
-            .scrollBounceBehavior(.basedOnSize)
-
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(AmbientBackground(tint: viewModel.result.outputFormat.category.tint))
+        .bottomBar {
+            actionBar
+        }
+        .overlay {
             if viewModel.isCopyingToPasteboard {
-                ZStack {
-                    Color.black.opacity(0.2)
-                        .ignoresSafeArea()
-
-                    VStack(spacing: 10) {
-                        ProgressView()
-                            .tint(Theme.primary)
-                        Text("Copying...")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.text)
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 18)
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .tint(Theme.primary)
+                    Text("Copying…")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.text)
                 }
-                .transition(.opacity)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
+                .floatingGlass(in: Capsule())
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
         }
-        .navigationTitle("Result")
+        .animation(.snappy, value: viewModel.isCopyingToPasteboard)
+        .toast($toastMessage)
+        .navigationTitle(fromHistory ? "Conversion" : "Done")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -135,6 +81,17 @@ struct ResultView: View {
 #if canImport(UIKit)
         .background(ResultInteractivePopGestureEnabler().frame(width: 0, height: 0))
 #endif
+        .onAppear {
+            withAnimation(.spring(response: 0.7, dampingFraction: 0.8).delay(0.1)) {
+                didAppear = true
+            }
+        }
+        .onChange(of: viewModel.didCopyToPasteboard) { _, didCopy in
+            if didCopy {
+                toastMessage = "Copied to Clipboard"
+                viewModel.didCopyToPasteboard = false
+            }
+        }
         .alert("Action Failed", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
             set: { if !$0 { viewModel.errorMessage = nil } }
@@ -146,32 +103,181 @@ struct ResultView: View {
         } message: {
             Text(viewModel.errorMessage ?? "Please try again.")
         }
-        .alert("Copied to clipboard", isPresented: $viewModel.didCopyToPasteboard) {
-            Button("OK", role: .cancel) {
-                Haptics.impact(.light)
-            }
-        } message: {
-            Text("File copied to clipboard.")
-        }
-        .alert("Rename file", isPresented: $isRenamePromptPresented) {
+        .alert("Rename File", isPresented: $isRenamePromptPresented) {
             TextField("Filename", text: $renameDraft)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Button("Cancel", role: .cancel) {
                 Haptics.impact(.light)
             }
-            Button("Apply") {
+            Button("Rename") {
                 Haptics.impact(.light)
                 viewModel.applyFilenameEdit(renameDraft)
             }
         }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.url])
+                .presentationDetents([.medium, .large])
         }
     }
 
-    private var actionRow: some View {
-        VStack(spacing: 12) {
+    // MARK: - Header
+
+    private var successHeader: some View {
+        VStack(spacing: 10) {
+            Image(systemName: fromHistory ? "clock.badge.checkmark.fill" : "checkmark.circle.fill")
+                .font(.system(size: 56, weight: .semibold))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Theme.success.gradient)
+                .symbolEffect(.bounce, value: didAppear)
+                .shadow(color: Theme.success.opacity(0.3), radius: 12, y: 4)
+            Text(fromHistory ? "From Your History" : "Conversion Complete")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(Theme.text)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Savings
+
+    private var beforeBytes: Int64 { viewModel.input.sizeOnDisk }
+    private var afterBytes: Int64 { viewModel.result.sizeOnDisk }
+
+    private var changePercent: Int? {
+        guard beforeBytes > 0 else { return nil }
+        // Truncate toward zero so we never overstate compression (e.g. 99.9% -> 99%, not 100%).
+        return Int((1 - Double(afterBytes) / Double(beforeBytes)) * 100)
+    }
+
+    private var savingsCard: some View {
+        let maxBytes = max(beforeBytes, afterBytes, 1)
+        let isUnchanged = (changePercent ?? 0) == 0
+        let isSmaller = afterBytes < beforeBytes
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isUnchanged ? "About the same size" : (isSmaller ? "You saved" : "Size increase"))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textMuted)
+                    Text(isUnchanged
+                         ? MetadataFormatter.bytes(afterBytes)
+                         : (isSmaller
+                            ? MetadataFormatter.bytes(beforeBytes - afterBytes)
+                            : "+\(MetadataFormatter.bytes(afterBytes - beforeBytes))"))
+                        .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                        .foregroundStyle(isSmaller && !isUnchanged ? Theme.success : Theme.text)
+                        .monospacedDigit()
+                }
+                Spacer()
+                if let percent = changePercent, percent != 0 {
+                    CapsuleTag(
+                        text: percent >= 0 ? "−\(percent)%" : "+\(abs(percent))%",
+                        symbol: percent >= 0 ? "arrow.down" : "arrow.up",
+                        tint: percent >= 0 ? Theme.success : Theme.warning,
+                        prominent: true
+                    )
+                }
+            }
+
+            VStack(spacing: 10) {
+                sizeBar(
+                    label: "Original",
+                    bytes: beforeBytes,
+                    fraction: Double(beforeBytes) / Double(maxBytes),
+                    fill: AnyShapeStyle(Theme.textTertiary)
+                )
+                sizeBar(
+                    label: viewModel.result.outputFormat.shortName,
+                    bytes: afterBytes,
+                    fraction: Double(afterBytes) / Double(maxBytes),
+                    fill: AnyShapeStyle(viewModel.result.outputFormat.category.tint.gradient)
+                )
+            }
+        }
+        .card()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(viewModel.comparisonText.replacingOccurrences(of: "->", with: "to"))
+    }
+
+    private func sizeBar(label: String, bytes: Int64, fraction: Double, fill: AnyShapeStyle) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.textMuted)
+                Spacer()
+                Text(MetadataFormatter.bytes(bytes))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .monospacedDigit()
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.fill)
+                    Capsule()
+                        .fill(fill)
+                        .frame(width: max(8, proxy.size.width * (didAppear ? fraction : 0)))
+                }
+            }
+            .frame(height: 10)
+        }
+    }
+
+    // MARK: - File
+
+    private var fileCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MediaPreview(
+                url: viewModel.result.url,
+                category: viewModel.result.outputFormat.category,
+                compact: false,
+                showsChrome: false
+            )
+            .frame(maxWidth: .infinity)
+            .background(
+                viewModel.result.outputFormat.category == .video || viewModel.result.outputFormat.category == .audio
+                ? Color.black : Theme.well
+            )
+
+            VStack(alignment: .leading, spacing: 14) {
+                Button {
+                    Haptics.impact(.light)
+                    renameDraft = viewModel.editableBaseName
+                    isRenamePromptPresented = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(viewModel.exportFilename)
+                            .font(.headline)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Image(systemName: "pencil")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.primary)
+                            .frame(width: 34, height: 34)
+                            .glassSurface(Circle(), interactive: true, fallback: Theme.primarySoft)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rename output file, currently \(viewModel.exportFilename)")
+
+                FactGrid(items: MetadataFormatter.summaryRows(for: viewModel.result).factItems, columns: 2)
+            }
+            .padding(Theme.Spacing.card)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .glassSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+    }
+
+    // MARK: - Actions
+
+    private var actionBar: some View {
+        GlassGroup(spacing: 10) {
+        VStack(spacing: 10) {
             Button {
                 Haptics.impact(.light)
                 do {
@@ -182,49 +288,52 @@ struct ResultView: View {
                     Haptics.error()
                 }
             } label: {
-                actionLabel("Share", systemImage: "square.and.arrow.up", filled: true)
+                Label("Save or Share", systemImage: "square.and.arrow.up")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 30)
             }
-            .buttonStyle(.plain)
+            .primaryActionStyle()
+            .shadow(color: Theme.primary.opacity(0.3), radius: 16, y: 6)
             .accessibilityLabel("Share converted file")
 
-            if viewModel.canCopyToPasteboard {
-                Button {
-                    Haptics.impact(.light)
-                    Task {
-                        await viewModel.copyToPasteboard()
+            HStack(spacing: 10) {
+                if viewModel.canCopyToPasteboard {
+                    Button {
+                        Haptics.impact(.light)
+                        Task {
+                            await viewModel.copyToPasteboard()
+                        }
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 24)
                     }
-                } label: {
-                    actionLabel("Copy", systemImage: "doc.on.doc", filled: false)
+                    .secondaryActionStyle()
+                    .accessibilityLabel("Copy file to clipboard")
+                    .disabled(viewModel.isCopyingToPasteboard)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Copy file to clipboard")
-                .disabled(viewModel.isCopyingToPasteboard)
-            }
 
-            Button {
-                Haptics.impact(.medium)
-                TempStorage.cleanAll()
-                ImportStorage.cleanAll()
-                path.removeAll()
-            } label: {
-                actionLabel("Convert Another", systemImage: "arrow.counterclockwise", filled: false)
+                Button {
+                    Haptics.impact(.medium)
+                    TempStorage.cleanAll()
+                    ImportStorage.cleanAll()
+                    path.removeAll()
+                } label: {
+                    Label("New File", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                }
+                .secondaryActionStyle()
+                .accessibilityLabel("Convert another file")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Convert another file")
         }
-    }
-
-    private func actionLabel(_ title: String, systemImage: String, filled: Bool) -> some View {
-        HStack {
-            Image(systemName: systemImage)
-            Text(title)
-                .fontWeight(.semibold)
         }
-        .foregroundStyle(filled ? Theme.background : Theme.primary)
-        .frame(maxWidth: .infinity, minHeight: 52)
-        .background(filled ? Theme.primary : Theme.surface)
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(Theme.accent, lineWidth: filled ? 0 : 1))
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .modifier(BottomBarBackground())
     }
 
     private func goBackToSettings() {

@@ -12,36 +12,36 @@ struct TargetSizeSlider: View {
     @State private var isRemuxInfoPresented = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if showsRemuxBadge {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .lastTextBaseline, spacing: 10) {
+                if showsRemuxBadge {
+                    HStack(alignment: .lastTextBaseline, spacing: 8) {
                         Text("Remux")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(.largeTitle, design: .rounded).weight(.bold))
                             .foregroundStyle(Theme.primary)
                         Button {
                             Haptics.impact(.light)
                             isRemuxInfoPresented = true
                         } label: {
                             Image(systemName: "info.circle")
-                                .font(.caption.weight(.semibold))
+                                .font(.body.weight(.semibold))
                                 .foregroundStyle(Theme.textMuted)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("What is remux?")
-                    } else {
-                        Text(valueLabel ?? MetadataFormatter.bytes(targetBytes))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.primary)
                     }
+                } else {
+                    Text(valueLabel ?? MetadataFormatter.bytes(targetBytes))
+                        .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                        .foregroundStyle(Theme.primary)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.2), value: targetFraction)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                 }
 
                 Spacer(minLength: 0)
-
-                Text(minimumLabel ?? "Min: \(MetadataFormatter.bytes(minimumSizeBytes))")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textMuted)
-                    .multilineTextAlignment(.trailing)
             }
 
             Slider(
@@ -56,10 +56,22 @@ struct TargetSizeSlider: View {
             .tint(Theme.primary)
             .accessibilityLabel(accessibilityLabel)
 
+            HStack(alignment: .firstTextBaseline) {
+                Text(minimumLabel ?? "Min \(MetadataFormatter.bytes(minimumSizeBytes))")
+                Spacer(minLength: 8)
+                if valueLabel == nil, minimumLabel == nil {
+                    Text("Max \(MetadataFormatter.bytes(sourceSizeBytes))")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(Theme.textMuted)
+            .monospacedDigit()
+
             if let estimatedLabel, !estimatedLabel.isEmpty {
                 Text(estimatedLabel)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .alert("What is remux?", isPresented: $isRemuxInfoPresented) {

@@ -90,11 +90,12 @@ struct MediaPreview: View {
                 } label: {
                     videoPosterBackground(poster)
                         .overlay {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 56))
-                                .symbolRenderingMode(.hierarchical)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: compact ? 20 : 26, weight: .bold))
                                 .foregroundStyle(.white)
-                                .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                                .frame(width: compact ? 54 : 68, height: compact ? 54 : 68)
+                                .glassSurface(Circle(), tint: .black.opacity(0.15), interactive: true, fallback: .black.opacity(0.35))
+                                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
                         }
                 }
                 .buttonStyle(.plain)
@@ -131,7 +132,7 @@ struct MediaPreview: View {
     @ViewBuilder
     private func videoPosterBackground(_ poster: UIImage?) -> some View {
         ZStack {
-            Color(white: 0.12)
+            Color.black
 
             if let poster {
                 Image(uiImage: poster)
@@ -155,11 +156,23 @@ struct MediaPreview: View {
             isShowingFullAudio = true
         } label: {
             ZStack {
-                Color(white: 0.12)
-                Image(systemName: "waveform.circle.fill")
-                    .font(.system(size: 72))
-                    .foregroundStyle(Theme.primary)
-                    .allowsHitTesting(false)
+                LinearGradient(
+                    colors: [MediaCategory.audio.tint, MediaCategory.audio.tint.opacity(0.55), Color.purple.opacity(0.7)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                VStack(spacing: 10) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: compact ? 40 : 56, weight: .semibold))
+                        .symbolEffect(.variableColor.iterative, options: .repeating)
+                    Label("Play", systemImage: "play.fill")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassSurface(Capsule(), interactive: true, fallback: .white.opacity(0.22))
+                }
+                .foregroundStyle(.white)
+                .allowsHitTesting(false)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -232,6 +245,7 @@ struct CropEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var liveCrop: CropRegion
     @State private var previewImage: UIImage?
+    @State private var aspect: CropAspectPreset = .free
     @State private var xText = ""
     @State private var yText = ""
     @State private var widthText = ""
@@ -250,122 +264,44 @@ struct CropEditorView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    Text("Crop")
-                        .font(.title3.bold())
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-
-                    Spacer()
-
-                    Button {
-                        Haptics.selection()
-                        if let full = CropRegion.fullFrame(source: sourceDimensions) {
-                            liveCrop = full
-                            syncTextFromLive()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(Theme.background)
-                            .frame(width: 34, height: 34)
-                            .background(Theme.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reset crop")
-                }
-
-                // Let media preview consume remaining vertical space.
+            VStack(spacing: 0) {
                 CropCanvasView(
                     sourceDimensions: sourceDimensions,
                     liveCrop: $liveCrop,
                     previewImage: previewImage,
-                    onUserGestureEnded: { syncTextFromLive() }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.surface.opacity(0.85))
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(Theme.accent, lineWidth: 1)
-                )
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Theme.background.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("Crop region (pixels)")
-                            .font(.title3.bold())
-                            .foregroundStyle(Theme.text)
-
-                        HStack(spacing: 10) {
-                            cropField("X", text: $xText)
-                            cropField("Y", text: $yText)
-                        }
-                        HStack(spacing: 10) {
-                            cropField("Width", text: $widthText)
-                            cropField("Height", text: $heightText)
-                        }
-
-                        Text("Drag the frame or use the fields. Target-size planning runs when you tap Done or close the sheet.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textMuted)
+                    onUserGestureEnded: {
+                        aspect = .free
+                        syncTextFromLive()
                     }
-                    .padding(18)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(Theme.accent, lineWidth: 1)
-                    )
+                )
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
 
-                    HStack(spacing: 12) {
-                        Button {
-                            Haptics.selection()
-                            dismiss()
-                        } label: {
-                            Text("Cancel")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Theme.text)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Theme.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(Theme.accent, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            Haptics.impact(.light)
-                            applyLiveToBinding()
-                            dismiss()
-                        } label: {
-                            Text("Done")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Theme.background)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Theme.primary)
-                                )
-                        }
-                        .buttonStyle(.plain)
+                controls
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("Crop")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        Haptics.selection()
+                        dismiss()
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-                .padding(.bottom, 14)
-                .background(Theme.background.opacity(0.96))
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        Haptics.impact(.light)
+                        applyLiveToBinding()
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
             }
         }
+        .tint(Theme.primary)
         .task(id: url) {
             previewImage = nil
             switch category {
@@ -386,30 +322,116 @@ struct CropEditorView: View {
         }
     }
 
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(CropAspectPreset.allCases) { preset in
+                            Button {
+                                Haptics.selection()
+                                applyAspect(preset)
+                            } label: {
+                                Text(preset.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(aspect == preset ? Theme.onPrimary : Theme.text)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 34)
+                                    .contentShape(Capsule())
+                                    .glassSurface(
+                                        Capsule(),
+                                        tint: aspect == preset ? Theme.primary : nil,
+                                        interactive: true,
+                                        fallback: Theme.fill
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(aspect == preset ? .isSelected : [])
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 2)
+                }
+
+                Button {
+                    Haptics.selection()
+                    if let full = CropRegion.fullFrame(source: sourceDimensions) {
+                        aspect = .free
+                        liveCrop = full
+                        syncTextFromLive()
+                    }
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
+                        .glassSurface(Circle(), interactive: true, fallback: Theme.fill)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.primary)
+                .accessibilityLabel("Reset crop")
+            }
+
+            HStack(spacing: 8) {
+                cropField("X", text: $xText)
+                cropField("Y", text: $yText)
+                cropField("W", text: $widthText)
+                cropField("H", text: $heightText)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .background(Theme.surface)
+    }
+
     private func applyLiveToBinding() {
         guard let clamped = liveCrop.clamped(to: sourceDimensions) else { return }
         cropRegion = clamped.isEffectivelyFullFrame(for: sourceDimensions) ? nil : clamped
     }
 
+    private func applyAspect(_ preset: CropAspectPreset) {
+        aspect = preset
+        guard let ratio = preset.ratio(for: sourceDimensions) else { return }
+        let sourceW = Double(sourceDimensions.width)
+        let sourceH = Double(sourceDimensions.height)
+        var width = sourceW
+        var height = width / ratio
+        if height > sourceH {
+            height = sourceH
+            width = height * ratio
+        }
+        let next = CropRegion(
+            x: ((sourceW - width) / 2).rounded(),
+            y: ((sourceH - height) / 2).rounded(),
+            width: width.rounded(),
+            height: height.rounded()
+        )
+        if let clamped = next.clamped(to: sourceDimensions) {
+            withAnimation(.snappy(duration: 0.25)) {
+                liveCrop = clamped
+            }
+            syncTextFromLive()
+        }
+    }
+
     private func cropField(_ title: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(.caption.weight(.bold))
                 .foregroundStyle(Theme.textMuted)
             TextField(title, text: text)
                 .keyboardType(.numberPad)
                 .font(.subheadline.monospacedDigit())
-                .padding(10)
-                .background(Theme.background.opacity(0.55))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Theme.accent.opacity(0.5), lineWidth: 1)
-                )
+                .foregroundStyle(Theme.text)
                 .onChange(of: text.wrappedValue) { _, _ in
                     applyTextToLive()
                 }
         }
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .glassSurface(Capsule(), fallback: Theme.well)
+        .accessibilityElement(children: .combine)
     }
 
     private func syncTextFromLive() {
@@ -430,6 +452,34 @@ struct CropEditorView: View {
               let next = CropRegion(x: x, y: y, width: width, height: height).clamped(to: sourceDimensions)
         else { return }
         liveCrop = next
+    }
+}
+
+private enum CropAspectPreset: String, CaseIterable, Identifiable {
+    case free, original, square, wide, tall, classic
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .free: "Free"
+        case .original: "Original"
+        case .square: "1:1"
+        case .wide: "16:9"
+        case .tall: "9:16"
+        case .classic: "4:3"
+        }
+    }
+
+    func ratio(for source: CGSize) -> Double? {
+        switch self {
+        case .free: nil
+        case .original: source.height > 0 ? Double(source.width / source.height) : nil
+        case .square: 1
+        case .wide: 16.0 / 9.0
+        case .tall: 9.0 / 16.0
+        case .classic: 4.0 / 3.0
+        }
     }
 }
 
@@ -486,7 +536,7 @@ private struct CropCanvasView: View {
             let displayRect = CropLayout.displayRect(for: crop, source: sourceDimensions, in: contentRect)
 
             ZStack {
-                Theme.background
+                Color.black
 
                 if let previewImage {
                     Image(uiImage: previewImage)
@@ -620,8 +670,8 @@ private struct CropFrameChrome: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(lineColor, lineWidth: usesThemeAccent ? 2 : 1.5)
+            RoundedRectangle(cornerRadius: usesThemeAccent ? 6 : 0, style: .continuous)
+                .stroke(lineColor, lineWidth: usesThemeAccent ? 2 : 1)
                 .frame(width: displayRect.width, height: displayRect.height)
                 .position(x: displayRect.midX, y: displayRect.midY)
 
@@ -634,32 +684,52 @@ private struct CropFrameChrome: View {
                 .position(x: displayRect.midX, y: max(displayRect.minY - 12, 14))
 
             if showsHandles {
-                ForEach(0..<8, id: \.self) { index in
-                    let point = handlePoints[index]
-                    Circle()
-                        .fill(handleColor)
-                        .frame(width: 11, height: 11)
-                        .overlay(
-                            Circle().stroke(Theme.background.opacity(0.35), lineWidth: 0.5)
-                        )
-                        .position(point)
-                }
+                CropGuides(rect: displayRect)
+                    .stroke(Color.white.opacity(0.35), lineWidth: 0.5)
+                CropCornerBrackets(rect: displayRect, length: min(22, displayRect.width / 3, displayRect.height / 3))
+                    .stroke(handleColor, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                    .shadow(color: .black.opacity(0.3), radius: 2)
             }
         }
         .allowsHitTesting(false)
     }
+}
 
-    private var handlePoints: [CGPoint] {
-        [
-            CGPoint(x: displayRect.minX, y: displayRect.minY),
-            CGPoint(x: displayRect.midX, y: displayRect.minY),
-            CGPoint(x: displayRect.maxX, y: displayRect.minY),
-            CGPoint(x: displayRect.maxX, y: displayRect.midY),
-            CGPoint(x: displayRect.maxX, y: displayRect.maxY),
-            CGPoint(x: displayRect.midX, y: displayRect.maxY),
-            CGPoint(x: displayRect.minX, y: displayRect.maxY),
-            CGPoint(x: displayRect.minX, y: displayRect.midY)
+private struct CropGuides: Shape {
+    let rect: CGRect
+
+    func path(in _: CGRect) -> Path {
+        var path = Path()
+        for i in 1...2 {
+            let x = rect.minX + rect.width * CGFloat(i) / 3
+            let y = rect.minY + rect.height * CGFloat(i) / 3
+            path.move(to: CGPoint(x: x, y: rect.minY))
+            path.addLine(to: CGPoint(x: x, y: rect.maxY))
+            path.move(to: CGPoint(x: rect.minX, y: y))
+            path.addLine(to: CGPoint(x: rect.maxX, y: y))
+        }
+        return path
+    }
+}
+
+private struct CropCornerBrackets: Shape {
+    let rect: CGRect
+    let length: CGFloat
+
+    func path(in _: CGRect) -> Path {
+        var path = Path()
+        let corners: [(CGPoint, CGFloat, CGFloat)] = [
+            (CGPoint(x: rect.minX, y: rect.minY), 1, 1),
+            (CGPoint(x: rect.maxX, y: rect.minY), -1, 1),
+            (CGPoint(x: rect.minX, y: rect.maxY), 1, -1),
+            (CGPoint(x: rect.maxX, y: rect.maxY), -1, -1)
         ]
+        for (corner, dx, dy) in corners {
+            path.move(to: CGPoint(x: corner.x + dx * length, y: corner.y))
+            path.addLine(to: corner)
+            path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * length))
+        }
+        return path
     }
 }
 
@@ -700,12 +770,8 @@ private struct PreviewChrome: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content
-                .background(Theme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .stroke(Theme.accent, lineWidth: 1)
-                )
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+                .glassSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         } else {
             content
         }
@@ -761,18 +827,7 @@ private struct FullImagePreview: View {
             ZoomableImageView(image: image)
                 .ignoresSafeArea()
 
-            Button {
-                Haptics.impact(.light)
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(10)
-                    .background(.black.opacity(0.45), in: Circle())
-            }
-            .padding(.top, 16)
-            .padding(.leading, 16)
+            FullScreenCloseButton { dismiss() }
         }
     }
 }
@@ -795,18 +850,7 @@ private struct FullVideoPlayer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Button {
-                Haptics.impact(.light)
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(10)
-                    .background(.black.opacity(0.45), in: Circle())
-            }
-            .padding(.top, 16)
-            .padding(.leading, 16)
+            FullScreenCloseButton { dismiss() }
         }
         .onAppear {
             PreviewAudioSession.configureForPlayback()
@@ -842,18 +886,7 @@ private struct FullAudioPlayer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Button {
-                Haptics.impact(.light)
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(10)
-                    .background(.black.opacity(0.45), in: Circle())
-            }
-            .padding(.top, 16)
-            .padding(.leading, 16)
+            FullScreenCloseButton { dismiss() }
         }
         .onAppear {
             PreviewAudioSession.configureForPlayback()
@@ -960,5 +993,75 @@ private struct ZoomableImageView: UIViewRepresentable {
 
             scrollView.zoom(to: zoomRect, animated: true)
         }
+    }
+}
+
+private struct FullScreenCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.impact(.light)
+            action()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .glassSurface(Circle(), interactive: true, fallback: .white.opacity(0.18))
+        }
+        .padding(.top, 12)
+        .padding(.leading, 16)
+        .accessibilityLabel("Close")
+    }
+}
+
+/// Lightweight, non-interactive thumbnail for lists (no full-screen viewer attached).
+struct MediaThumbnail: View {
+    let url: URL
+    let category: MediaCategory
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Rectangle()
+                    .fill(category.tint.gradient)
+                Image(systemName: category.symbol)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .clipped()
+        .task(id: url) {
+            switch category {
+            case .image, .animatedImage:
+                image = await Task.detached(priority: .utility) {
+                    UIImage.thumbnail(from: url, maxPixel: 240)
+                }.value
+            case .video:
+                image = await UIImage.videoPosterFrame(from: url)
+            case .audio:
+                image = nil
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private extension UIImage {
+    static func thumbnail(from url: URL, maxPixel: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }

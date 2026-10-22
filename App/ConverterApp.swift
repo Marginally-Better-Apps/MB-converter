@@ -34,7 +34,7 @@ struct ConverterRootView: View {
             if horizontalSizeClass == .regular {
                 NavigationSplitView {
                     HomeView(path: $path, constrainedWidth: false)
-                        .navigationTitle("Import")
+                        .navigationSplitViewColumnWidth(min: 340, ideal: 380, max: 440)
                 } detail: {
                     detailNavigation
                 }
@@ -45,18 +45,44 @@ struct ConverterRootView: View {
                 }
             }
         }
-        .preferredColorScheme(AppColorMode(rawValue: appColorModeRawValue)?.colorScheme)
+        .tint(Theme.primary)
+        .onAppear { applyColorMode() }
+        .onChange(of: appColorModeRawValue) { _, _ in applyColorMode() }
+    }
+
+    /// Applied at the window so sheets and full-screen covers follow the same override,
+    /// and switching back to System takes effect immediately.
+    private func applyColorMode() {
+        let style = (AppColorMode(rawValue: appColorModeRawValue) ?? .system).userInterfaceStyle
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                UIView.transition(with: window, duration: 0.25, options: .transitionCrossDissolve) {
+                    window.overrideUserInterfaceStyle = style
+                }
+            }
+        }
     }
 
     private var detailNavigation: some View {
         NavigationStack(path: $path) {
-            ContentUnavailableView(
-                "Choose Media",
-                systemImage: "square.and.arrow.down",
-                description: Text("Import from Photos, Files, pasteboard, or drop a file to begin.")
-            )
-            .foregroundStyle(Theme.text)
-            .background(Theme.background)
+            VStack(spacing: 18) {
+                Image(systemName: "arrow.down.doc")
+                    .font(.system(size: 44, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 104, height: 104)
+                    .background(
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .fill(Theme.brandGradient)
+                            .shadow(color: Theme.brandBottom.opacity(0.3), radius: 18, y: 8)
+                    )
+                Text("Choose Media")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(Theme.text)
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AmbientBackground())
             .navigationDestination(for: AppRoute.self, destination: destination)
         }
     }

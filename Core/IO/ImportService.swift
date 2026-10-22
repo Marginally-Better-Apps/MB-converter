@@ -166,7 +166,7 @@ struct ImportService {
         }
         if let binary = Self.preferredPasteboardBinaryMediaRepresentation(in: pasteboard) {
             let outputURL = ImportStorage.url(
-                originalName: "clipboard.\(binary.fileExtension)",
+                originalName: "Clipboard.\(binary.fileExtension)",
                 fallbackExtension: binary.fileExtension
             )
             try write(binary.data, to: outputURL)
@@ -177,7 +177,7 @@ struct ImportService {
         }
 
         let outputURL = ImportStorage.url(
-            originalName: "clipboard.\(representation.fileExtension)",
+            originalName: "Clipboard.\(representation.fileExtension)",
             fallbackExtension: representation.fileExtension
         )
         try write(representation.data, to: outputURL)
@@ -227,7 +227,8 @@ struct ImportService {
             throw ImportError.couldNotDetermineRemoteFileType
         }
 
-        let tempName = "download.\(ext)"
+        let remoteBase = url.deletingPathExtension().lastPathComponent.removingPercentEncoding ?? ""
+        let tempName = (remoteBase.isEmpty || remoteBase == "/" ? "download" : remoteBase) + ".\(ext)"
         let outputURL = ImportStorage.url(originalName: tempName, fallbackExtension: ext)
 
         if FileManager.default.fileExists(atPath: outputURL.path) {

@@ -23,27 +23,40 @@ struct InputDetailView: View {
     var body: some View {
         @Bindable var outputConfigViewModel = outputConfigViewModel
 
-        ZStack {
-            Theme.background.ignoresSafeArea()
+        GeometryReader { proxy in
+            let isWide = proxy.size.width >= 760
 
             ScrollView {
-                VStack(spacing: 22) {
-                    previewAndMetadataCard(viewModel: outputConfigViewModel)
+                Group {
+                    if isWide {
+                        HStack(alignment: .top, spacing: 20) {
+                            VStack(spacing: 16) {
+                                sourceCard(viewModel: outputConfigViewModel, factColumns: 2)
+                                metadataEditor(viewModel: outputConfigViewModel)
+                            }
+                            .frame(width: min(440, proxy.size.width * 0.42))
 
-                    InputMetadataEditor(
-                        viewModel: outputConfigViewModel,
-                        isMenuInteractionDisabled: isScrollInteracting
-                    )
-
-                    OutputConfigForm(
-                        viewModel: outputConfigViewModel,
-                        isMenuInteractionDisabled: isScrollInteracting
-                    ) { handleConvertTap(viewModel: outputConfigViewModel) }
+                            OutputConfigForm(
+                                viewModel: outputConfigViewModel,
+                                isMenuInteractionDisabled: isScrollInteracting
+                            )
+                        }
+                    } else {
+                        VStack(spacing: 16) {
+                            sourceCard(viewModel: outputConfigViewModel, factColumns: 2)
+                            OutputConfigForm(
+                                viewModel: outputConfigViewModel,
+                                isMenuInteractionDisabled: isScrollInteracting
+                            )
+                            metadataEditor(viewModel: outputConfigViewModel)
+                        }
+                    }
                 }
                 .frame(maxWidth: 1100)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 20)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
             .simultaneousGesture(
                 TapGesture().onEnded {
@@ -65,7 +78,11 @@ struct InputDetailView: View {
             )
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
+            .bottomBar {
+                convertBar(viewModel: outputConfigViewModel)
+            }
         }
+        .background(AmbientBackground(tint: viewModel.media.category.tint))
         .task {
             await outputConfigViewModel.loadDiscoveredMetadataIfNeeded()
         }
@@ -111,72 +128,95 @@ struct InputDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    @ViewBuilder
-    private func previewAndMetadataCard(viewModel: OutputConfigViewModel) -> some View {
-        HStack(alignment: .top, spacing: 20) {
-            previewColumn(viewModel: viewModel)
-            metadataSummaryColumn
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Theme.accent, lineWidth: 1)
-        )
-    }
+    // MARK: - Source
 
-    @ViewBuilder
-    private func previewColumn(viewModel: OutputConfigViewModel) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func sourceCard(viewModel: OutputConfigViewModel, factColumns: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             MediaPreview(
                 url: viewModel.input.url,
                 category: viewModel.input.category,
-                compact: true,
+                compact: false,
                 showsChrome: false,
                 sourceDimensions: viewModel.input.dimensions,
                 displayCropRect: viewModel.cropRectForDisplay
             )
             .frame(maxWidth: .infinity)
-
-            if viewModel.shouldShowCrop {
-                Button {
-                    Haptics.impact(.light)
-                    isShowingCropEditor = true
-                } label: {
-                    Text("Crop")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.background)
-                        .frame(width: 104, height: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Theme.primary)
-                        )
+            .background(previewBackdrop(for: viewModel.input.category))
+            .overlay(alignment: .bottomTrailing) {
+                if viewModel.shouldShowCrop {
+                    cropButton(isCropped: viewModel.cropRectForDisplay != nil)
+                        .padding(12)
                 }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.bottom, 2)
-                .accessibilityLabel("Edit crop")
             }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(self.viewModel.media.originalFilename)
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+
+                FactGrid(items: MetadataFormatter.summaryRows(for: self.viewModel.media).factItems, columns: factColumns)
+            }
+            .padding(Theme.Spacing.card)
         }
-        .frame(minWidth: 200, idealWidth: 260, maxWidth: 320, alignment: .topLeading)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .glassSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
     }
 
-    private var metadataSummaryColumn: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(MetadataFormatter.summaryRows(for: viewModel.media)) { row in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(row.label)
-                        .font(.caption)
-                        .foregroundStyle(Theme.textMuted)
-                    Text(row.value)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.text)
-                }
-            }
+    @ViewBuilder
+    private func previewBackdrop(for category: MediaCategory) -> some View {
+        switch category {
+        case .video, .audio:
+            Color.black
+        case .image, .animatedImage:
+            Theme.well
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func cropButton(isCropped: Bool) -> some View {
+        Button {
+            Haptics.impact(.light)
+            isShowingCropEditor = true
+        } label: {
+            Label(isCropped ? "Cropped" : "Crop", systemImage: "crop")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 4)
+        }
+        .modifier(OverlayGlassButton(isActive: isCropped))
+        .accessibilityLabel("Edit crop")
+    }
+
+    private func metadataEditor(viewModel: OutputConfigViewModel) -> some View {
+        InputMetadataEditor(
+            viewModel: viewModel,
+            isMenuInteractionDisabled: isScrollInteracting
+        )
+    }
+
+    // MARK: - Convert bar
+
+    private func convertBar(viewModel: OutputConfigViewModel) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                Haptics.impact(.medium)
+                dismissKeyboard()
+                handleConvertTap(viewModel: viewModel)
+            } label: {
+                Label("Convert to \(viewModel.selectedFormat.shortName)", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .primaryActionStyle()
+            .shadow(color: Theme.primary.opacity(0.3), radius: 16, y: 6)
+            .accessibilityLabel("Convert to \(viewModel.selectedFormat.displayName)")
+        }
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .modifier(BottomBarBackground())
     }
 
     private func handleConvertTap(viewModel: OutputConfigViewModel) {
@@ -203,6 +243,45 @@ struct InputDetailView: View {
                 return routeMedia == media
             }
             return false
+        }
+    }
+}
+
+/// Glass capsule for controls floating over media.
+struct OverlayGlassButton: ViewModifier {
+    var isActive = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            if isActive {
+                content.buttonStyle(.glassProminent).tint(Theme.primary)
+            } else {
+                content.buttonStyle(.glass)
+            }
+        } else {
+            content
+                .buttonStyle(.plain)
+                .foregroundStyle(isActive ? Theme.onPrimary : Theme.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background {
+                    if isActive {
+                        Capsule().fill(Theme.primary)
+                    } else {
+                        Capsule().fill(.regularMaterial)
+                    }
+                }
+        }
+    }
+}
+
+/// Backing for bars pinned to the bottom safe area. iOS 26 relies on the scroll edge effect.
+struct BottomBarBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content.background(.bar)
         }
     }
 }

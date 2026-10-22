@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D5160000000000000000000D /* Features/Settings/SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5160000000000000000000C /* Features/Settings/SettingsView.swift */; };
+		D5160000000000000000000B /* DesignSystem/Components/DesignComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5160000000000000000000A /* DesignSystem/Components/DesignComponents.swift */; };
 		03614AE9659E9987EA4D99B7 /* Features/Result/ResultViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B403D1DC0F08573A12B1C0F3 /* Features/Result/ResultViewModel.swift */; };
 		0DB035BD952470DD6B9F27A9 /* Core/Models/MediaModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E1278B01E06AE0E3DD4A48D /* Core/Models/MediaModels.swift */; };
 		10243D95112383F5A4CEAE18 /* Features/Processing/ProcessingViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84FDB4160E922ECC46E415F7 /* Features/Processing/ProcessingViewModel.swift */; };
@@ -78,6 +80,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		D5160000000000000000000C /* Features/Settings/SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Settings/SettingsView.swift; sourceTree = "<group>"; };
+		D5160000000000000000000A /* DesignSystem/Components/DesignComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem/Components/DesignComponents.swift; sourceTree = "<group>"; };
 		17949D7ED22F4550A4443107 /* DesignSystem/Components/TargetSizeSlider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem/Components/TargetSizeSlider.swift; sourceTree = "<group>"; };
 		1894B411C6DBB29ADBBDB7D1 /* Features/Result/ResultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Result/ResultView.swift; sourceTree = "<group>"; };
 		1B5815CB64C6A94C7D3F9FA7 /* Core/Conversion/ImageConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/Conversion/ImageConverter.swift; sourceTree = "<group>"; };
@@ -149,6 +153,8 @@
 				5B63929DD0C6EDA4E6B74F0E /* App/ConverterApp.swift */,
 				E30000000000000000000000 /* App/AppColorMode.swift */,
 				D038AD9308CAA6F50A8DAB33 /* DesignSystem/Theme.swift */,
+				D5160000000000000000000C /* Features/Settings/SettingsView.swift */,
+				D5160000000000000000000A /* DesignSystem/Components/DesignComponents.swift */,
 				E20000000000000000000001 /* DesignSystem/Haptics.swift */,
 				8E1278B01E06AE0E3DD4A48D /* Core/Models/MediaModels.swift */,
 				95450C8885454FA4793790A7 /* Core/Compatibility/FormatMatrix.swift */,
@@ -345,6 +351,8 @@
 				93FCE4738CDC9F2ED128C031 /* App/ConverterApp.swift in Sources */,
 				E30000000000000000000001 /* App/AppColorMode.swift in Sources */,
 				76EF36980B835BBA131FC699 /* DesignSystem/Theme.swift in Sources */,
+				D5160000000000000000000D /* Features/Settings/SettingsView.swift in Sources */,
+				D5160000000000000000000B /* DesignSystem/Components/DesignComponents.swift in Sources */,
 				E20000000000000000000002 /* DesignSystem/Haptics.swift in Sources */,
 				0DB035BD952470DD6B9F27A9 /* Core/Models/MediaModels.swift in Sources */,
 				DA560FB595FB5C30E3D44FE4 /* Core/Compatibility/FormatMatrix.swift in Sources */,
