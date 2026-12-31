@@ -54,6 +54,19 @@ done < <(find "$payload_app" -depth \( -name '*.framework' -o -name '*.dylib' -o
 find "$payload_app" -type d -name _CodeSignature -prune -exec rm -rf {} +
 find "$payload_app" -type f -name embedded.mobileprovision -delete
 
+# Sideloading tools read the App Group from each executable and register it for the user's account.
+# Record it in an ad-hoc signature, which they replace. Without it, the share extension can't reach the app.
+# Signing a copy outside the bundle adds no _CodeSignature folder.
+embed_entitlements() {
+    local bundle="$1" entitlements="$2" executable
+    executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")"
+    cp -p "$bundle/$executable" "$work_directory/$executable"
+    /usr/bin/codesign --force --sign - --entitlements "$entitlements" "$work_directory/$executable"
+    mv "$work_directory/$executable" "$bundle/$executable"
+}
+embed_entitlements "$payload_app/PlugIns/ShareExtension.appex" ShareExtension/ShareExtension.entitlements
+embed_entitlements "$payload_app" App/Converter.entitlements
+
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$payload_app/Info.plist")"
 build_number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$payload_app/Info.plist")"
 if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ && "$build_number" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
@@ -67,7 +80,9 @@ staged_ipa="$work_directory/$ipa_name"
 # Validate the deliverable itself before exposing it to the publishing job.
 python3 - "$staged_ipa" <<'PY'
 import plistlib
+import subprocess
 import sys
+import tempfile
 import zipfile
 
 with zipfile.ZipFile(sys.argv[1]) as ipa:
@@ -82,6 +97,16 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
     assert info['MinimumOSVersion'] == '17.0', 'Unexpected deployment target'
     assert sorted(info['UIDeviceFamily']) == [1, 2], 'Expected iPhone and iPad support'
     assert ipa.getinfo('Payload/Converter.app/WebP-NOTICE.txt').file_size > 0
+    extension = plistlib.loads(ipa.read('Payload/Converter.app/PlugIns/ShareExtension.appex/Info.plist'))
+    assert extension['CFBundleIdentifier'] == info['CFBundleIdentifier'] + '.share', 'Wrong extension identifier'
+    assert extension['CFBundleVersion'] == info['CFBundleVersion'], 'Extension and app builds must match'
+    with tempfile.TemporaryDirectory() as directory:
+        for bundle, bundle_info in (('', info), ('PlugIns/ShareExtension.appex/', extension)):
+            executable = ipa.extract('Payload/Converter.app/' + bundle + bundle_info['CFBundleExecutable'], directory)
+            entitlements = plistlib.loads(subprocess.check_output(
+                ['/usr/bin/codesign', '-d', '--entitlements', '-', '--xml', executable]))
+            assert entitlements == {'com.apple.security.application-groups': ['group.com.marginallybetter.converter']}, \
+                'The app and its extension must both list the App Group'
     framework = 'Payload/Converter.app/Frameworks/MBFFmpegBridge.framework/'
     assert ipa.getinfo(framework + 'MBFFmpegBridge').file_size > 0
     assert ipa.getinfo(framework + 'BuildManifest.json').file_size > 0

@@ -25,7 +25,7 @@ open Converter.xcodeproj
 1. Build the custom engine using the commands below, then let Xcode resolve the Swift package dependencies.
 2. Select the **Converter** scheme.
 3. Select an installed iPhone/iPad simulator or a connected device as the run destination.
-4. For a physical device, open the **Converter** target's **Signing & Capabilities**, select your own team, and use a unique bundle identifier for your personal build. Enable automatic signing. The checked-in team and bundle identifier belong to the published app's maintainers.
+4. For a physical device, open the **Converter** target's **Signing & Capabilities**, select your own team, and use a unique bundle identifier for your personal build. Enable automatic signing. The checked-in team and bundle identifier belong to the published app's maintainers. Do the same for the **ShareExtension** target, whose identifier must start with the app's, and change the App Group in both `.entitlements` files and `SharedImportInbox.swift`.
 5. Choose **Product → Run** (`⌘R`).
 
 No API keys, backend services, CocoaPods, or environment files are needed. Local file conversion can run offline once the app and dependencies are installed. Hardware-backed video encoders should also be tested on a real device.
@@ -83,7 +83,7 @@ The local `Native/FFmpeg` package loads the generated XCFramework from `Artifact
 
 `Core/Compatibility/FormatMatrix.swift` defines the outputs offered for each input category. `CodecCapability.swift` handles encoder availability and import checks. `FFmpegRuntimeInfo.swift` reports the bundled runtime configuration.
 
-The app offers MP4 (H.264/HEVC), MOV, WebM (VP9/Opus), MP3, FLAC, Ogg/Vorbis, Opus, M4A, AAC, WAV, JPEG, PNG, HEIC, WebP, and TIFF output when their actual encoders/muxers are present. GIF inputs can become video or a still image. AV1 input uses dav1d. Two-pass encoding is offered only for VP9; VideoToolbox H.264/HEVC uses single-pass encoding.
+The app offers MP4 (H.264/HEVC), MOV, WebM (VP9/Opus), MP3, FLAC, Ogg/Vorbis, Opus, M4A, AAC, WAV, JPEG, PNG, HEIC, WebP, and TIFF output when their actual encoders/muxers are present. Videos can become GIFs, and GIF inputs can become video or a still image. AV1 input uses dav1d. Two-pass encoding is offered only for VP9; VideoToolbox H.264/HEVC uses single-pass encoding.
 
 Previews try ImageIO/AVFoundation first. `MediaPreviewRenderer` extracts PNG posters
 when native decoding fails. Playback preparation starts only on opening the player:
@@ -109,6 +109,7 @@ recognized file extension list or enable native video trimming for unsupported i
 | `Core/` | Conversion, metadata inspection, format compatibility, imports, history, diagnostics, models |
 | `DesignSystem/` | Theme, haptics, reusable controls |
 | `Features/` | Import, editing, conversion, results, history, and diagnostics screens |
+| `ShareExtension/` | Hands one shared file to the app through their App Group |
 | `Scripts/` | Native builds, dependency verification, regression harnesses, and release packaging |
 | `Native/` | Custom FFmpeg source pins/build package, C adapter and native regression tests |
 | `Converter.xcodeproj/` | Project, shared scheme, dependency lockfile |
@@ -146,30 +147,19 @@ light/dark editor images as test attachments for visual review.
 Run `python3 Scripts/TestClipboardImports.py` for clipboard import regressions on
 macOS without a simulator or access to the real clipboard. It compiles the import
 service and Home view model with host adapters, covering failed HEIC requests,
-image-data and alternate-file fallbacks, temporary-file lifetime, disabled paste
-controls, and stale asynchronous results. Add `--ffmpeg` to verify real WMV,
-WebM, AVI, AV1/MKV, MPEG-TS, FLV, JPEG-LS, GIF, WebP, Opus, Ogg and FLAC thumbnails
-through direct file URLs, expiring providers, and raw clipboard data. This mode
-uses the custom macOS framework and the host ffmpeg CLI to create fixtures.
-Source-app/iOS provider behavior still needs device verification.
+image-data and alternate-file fallbacks, temporary-file lifetime, declined paste
+prompts, and stale asynchronous results. It also fails if anything is read from the
+clipboard before the user pastes. Source-app/iOS provider behavior still needs
+device verification.
 
-Clipboard thumbnails use the same FFmpeg still-frame fallback as the full preview,
-for every recognized image/video format the bundled runtime can decode. Decoding
-runs off the main actor. Provider files are copied before their callbacks return;
-fallback work and duration probing finish before those owned copies are removed.
-Raw clipboard media receives the same thumbnail path. Clipboard revisions cancel
-old work and cannot display stale results.
+Home shows only what the clipboard advertises. iOS asks for permission on the first
+read of any contents, including a thumbnail or file size, so nothing may be read
+until the user taps Clipboard.
 
-Clipboard audio thumbnails sample 24 short windows across the recording, then
-render a 144-pixel waveform once per clipboard change. Sampling runs in the
-provider's background callback, with coordinated file access, at most 2,048
-frames per window and a reusable buffer (up to 64 KiB for eight channels).
-Cancellation and a cooperative 500 ms budget are checked between native decoder
-calls. If native decoding fails, FFmpeg renders at most the first 12 seconds into
-a small stereo PCM file for a waveform thumbnail, then removes it. Native waveforms
-sample the whole recording; fallback waveforms represent that initial excerpt.
-Unreadable media keeps the no-thumbnail fallback. The waveform is a sampled
-overview, so very brief events between sample windows can be missed.
+Audio waveforms sample 64 short windows across the recording for the trim timeline,
+at most 2,048 frames per window with a reusable buffer. Cancellation and a
+cooperative 500 ms budget are checked between native decoder calls. The waveform is
+a sampled overview, so very brief events between sample windows can be missed.
 
 Run `python3 Scripts/TestAudioWaveform.py` for waveform regressions, or add
 `--benchmark` to measure one-hour PCM and short/30-minute compressed fixtures.
@@ -185,6 +175,22 @@ For real AVI/WebM fallback coverage, add
 `--ffmpeg-framework build/ffmpeg/macos-arm64/MBFFmpegBridge.framework` after building
 the host engine; this mode also needs the `ffmpeg` CLI to generate fixtures.
 The suite needs access to macOS type identification and media services.
+
+VideoToolbox treats a bitrate as advice, so one encode can miss its target size.
+`VideoSizeFitter` measures each attempt and encodes again with a corrected bitrate, up
+to four times, lowering resolution and frame rate once the encoder can't go lower. GIF
+has no bitrate at all: `GIFPlanner` starts from a typical size per pixel and
+`GIFConverter` corrects it the same way. `SizeFittingTests` covers the planning, and
+the result screen says so when locked settings can't reach a target.
+
+The share extension copies one file into the App Group folder (`SharedImportInbox`)
+and asks the host to open MB Converter through the extension context. The host
+can decline, so the sheet also explains how to continue manually. On activation
+or URL delivery, the app waits until the current conversion is finished or
+discarded before opening the pending file. The share sheet offers MB Converter by file type, so declare any
+new container that iOS doesn't know under `UTImportedTypeDeclarations` in
+`App/Info.plist`; a test checks every supported extension. The App Group needs a signed
+build: with `CODE_SIGNING_ALLOWED=NO`, sharing shows a message instead.
 
 PNG uses a dimensions slider, with aspect ratio preserved and no upscaling. Both
 configuration screens estimate size as the full-resolution PNG byte count times

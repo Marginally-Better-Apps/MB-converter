@@ -14,10 +14,14 @@ struct FormatPicker: View {
             optionTitle: { $0.displayName },
             optionSection: { format in
                 if isLivePhoto {
-                    return format.category == .video ? "Live Photo Video" : "Still Photo"
+                    return format.isMoving ? "Live Photo Video" : "Still Photo"
                 }
                 guard inputCategory == .video else { return nil }
-                return format.category == .video ? "Video Output" : "Extract audio"
+                return switch format.category {
+                case .video: "Video"
+                case .animatedImage: "Animation"
+                default: "Audio Only"
+                }
             },
             isSelected: { $0 == selection },
             onSelect: { selection = $0 }
@@ -26,10 +30,11 @@ struct FormatPicker: View {
 
     private var orderedFormats: [OutputFormat] {
         if isLivePhoto {
-            return formats.filter { $0.category == .image } + formats.filter { $0.category == .video }
+            return formats.filter { !$0.isMoving } + formats.filter(\.isMoving)
         }
         guard inputCategory == .video else { return formats }
         return formats.filter { $0.category == .video }
+            + formats.filter { $0.category == .animatedImage }
             + formats.filter { $0.category == .audio }
     }
 }

@@ -37,8 +37,10 @@ final class FFmpegCommandRunner: @unchecked Sendable {
         try await withTaskCancellationHandler {
             guard !Task.isCancelled else { throw ConversionError.cancelled }
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                // The bridge is synchronous. Never run its codec work on the caller's actor.
-                DispatchQueue.global(qos: .userInitiated).async {
+                // VideoToolbox drains frames synchronously on utility workers.
+                // Match their priority while waiting, off the caller's actor.
+                let usesVideoToolbox = arguments.contains { $0.hasSuffix("_videotoolbox") }
+                DispatchQueue.global(qos: usesVideoToolbox ? .utility : .userInitiated).async {
                     if context.isCancelled {
                         continuation.resume(throwing: ConversionError.cancelled)
                         return

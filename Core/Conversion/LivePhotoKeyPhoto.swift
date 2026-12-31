@@ -68,7 +68,7 @@ enum LivePhotoKeyPhoto {
             TempStorage.allowAccessWhileLocked(at: outputURL)
             return try await MediaInspector.inspect(url: outputURL)
         } catch {
-            try? FileManager.default.removeItem(at: outputURL)
+            ImportStorage.remove(outputURL)
             throw error
         }
     }

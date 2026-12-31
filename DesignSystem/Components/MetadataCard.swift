@@ -77,12 +77,12 @@ struct MetadataRow: Identifiable, Hashable {
 
 enum MetadataFormatter {
     /// Core facts most users care about: name, kind, size, resolution, length—without codecs or bitrate.
-    static func summaryRows(for media: MediaFile, durationBeforeTrim: TimeInterval? = nil) -> [MetadataRow] {
+    static func summaryRows(for media: MediaFile) -> [MetadataRow] {
         var rows: [MetadataRow] = [
             .init(
                 label: "File type",
                 value: fileTypeDisplay(
-                    base: media.containerFormat.uppercased(),
+                    base: (media.original?.containerFormat ?? media.containerFormat).uppercased(),
                     category: media.category,
                     videoCodec: media.videoCodec
                 )
@@ -93,10 +93,7 @@ enum MetadataFormatter {
             rows.append(.init(label: "Resolution", value: dimensionsText(dimensions)))
         }
         if let duration = media.duration {
-            let length = media.category == .video
-                ? trimmedDurationText(before: durationBeforeTrim, after: duration)
-                : durationText(duration)
-            rows.append(.init(label: "Length", value: length))
+            rows.append(.init(label: "Length", value: durationText(duration)))
         }
         return rows
     }
@@ -189,21 +186,20 @@ enum MetadataFormatter {
 
     static func bytes(_ value: Int64) -> String {
         let formatter = ByteCountFormatter()
-        formatter.allowedUnits = value < 1_000_000 ? [.useKB] : [.useMB]
+        formatter.allowedUnits = value < 1_000_000 ? [.useKB] : value < 1_000_000_000 ? [.useMB] : [.useGB]
         formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
         return formatter.string(fromByteCount: value)
     }
 
     static func durationText(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded()))
-        let minutes = total / 60
+        let hours = total / 3_600
+        let minutes = (total / 60) % 60
         let remaining = total % 60
-        return minutes > 0 ? "\(minutes)m \(remaining)s" : "0:\(String(format: "%02d", remaining))"
-    }
-
-    private static func trimmedDurationText(before: TimeInterval?, after: TimeInterval) -> String {
-        guard let before, abs(before - after) >= 0.5 else { return durationText(after) }
-        return "\(durationText(before)) → \(durationText(after))"
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, remaining)
+            : String(format: "%d:%02d", minutes, remaining)
     }
 
     static func bitrateText(_ bitsPerSecond: Int) -> String {
@@ -214,7 +210,7 @@ enum MetadataFormatter {
     }
 
     static func dimensionsText(_ size: CGSize) -> String {
-        "\(Int(size.width.rounded())) x \(Int(size.height.rounded()))"
+        "\(Int(size.width.rounded())) × \(Int(size.height.rounded()))"
     }
 
     private static func formatDisplay(container: String, videoCodec: String?, audioCodec: String?) -> String {
@@ -230,9 +226,17 @@ enum MetadataFormatter {
 
     private static func codecDisplay(_ codec: String) -> String {
         switch codec.lowercased() {
-        case "avc1": "H.264"
-        case "hvc1", "hev1": "HEVC"
+        // AVFoundation reports four-character codes; the FFmpeg probe reports codec names.
+        case "avc1", "h264": "H.264"
+        case "hvc1", "hev1", "hevc": "HEVC"
         case "mp4a": "AAC"
+        case "mpeg1video": "MPEG-1"
+        case "mpeg2video": "MPEG-2"
+        case "mpeg4", "msmpeg4v2", "msmpeg4v3", "mp4v": "MPEG-4"
+        case "wmv1", "wmv2", "wmv3": "WMV"
+        case "vc1": "VC-1"
+        case "flv1": "Sorenson H.263"
+        case "prores", "apcn", "apch", "apcs", "apco", "ap4h", "ap4x": "ProRes"
         default: codec.uppercased()
         }
     }
@@ -244,7 +248,8 @@ enum MetadataFormatter {
               !videoCodec.isEmpty else {
             return displayBase
         }
-        return "\(displayBase) [\(codecDisplay(videoCodec))]"
+        let codec = codecDisplay(videoCodec)
+        return codec == displayBase ? displayBase : "\(displayBase) [\(codec)]"
     }
 
     private static func formatNameDisplay(_ value: String) -> String {

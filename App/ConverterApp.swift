@@ -5,7 +5,6 @@ struct ConverterApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var conversionSession = ProcessingViewModel()
 
-
     init() {
         ConversionNotifications.shared.install()
         DiagnosticsLog.shared.beginSession()
@@ -75,6 +74,10 @@ struct ConverterRootView: View {
     @State private var convertPath: [AppRoute] = []
     @State private var historyPath: [AppRoute] = []
     @State private var selectedSection: RootSection = .convert
+    @State private var sharedImportRequest = 0
+    @State private var isSharedFileWaiting = false
+    @State private var notifiedShare: URL?
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appColorMode") private var appColorModeRawValue = AppColorMode.system.rawValue
 
     var body: some View {
@@ -84,6 +87,26 @@ struct ConverterRootView: View {
                 AppAppearance(mode: AppColorMode(rawValue: appColorModeRawValue) ?? .system)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+            }
+            .onOpenURL { url in
+                guard url.scheme == SharedImportInbox.openURL.scheme else { return }
+                openSharedFile()
+            }
+            // The share extension can't always open the app, so also look whenever it comes forward.
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active { openSharedFile() }
+            }
+            .onChange(of: convertPath.isEmpty) { _, isEmpty in
+                if isEmpty { openSharedFile() }
+            }
+            // After "Conversion Interrupted" is answered, with a retry or by going back to the settings.
+            .onChange(of: session.errorMessage) { _, message in
+                if message == nil { openSharedFile() }
+            }
+            .alert("Shared File Waiting", isPresented: $isSharedFileWaiting) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("It will open when you’re finished with this file.")
             }
             .onReceive(NotificationCenter.default.publisher(for: .conversionWarningOpened)) { notification in
                 guard let id = notification.object as? UUID, id == session.attemptID,
@@ -99,6 +122,23 @@ struct ConverterRootView: View {
                     }
                 }
             }
+    }
+
+    /// Keep the inbox intact until the user has finished or discarded the current edit.
+    private func openSharedFile() {
+        guard let file = SharedImportInbox.shared?.pendingFile, session.errorMessage == nil else { return }
+        guard convertPath.isEmpty, !session.isRunning else {
+            if notifiedShare != file {
+                notifiedShare = file
+                isSharedFileWaiting = true
+            }
+            return
+        }
+        notifiedShare = nil
+        isSharedFileWaiting = false
+        session.dismissAttempt()
+        selectedSection = .convert
+        sharedImportRequest += 1
     }
 
     @ViewBuilder
@@ -126,8 +166,7 @@ struct ConverterRootView: View {
         }
     }
 
-    /// History stays out of reach while a conversion owns the Convert tab;
-    /// finishing a saved result there returns to a fresh Convert screen.
+    /// History stays out of reach while a conversion is processing.
     private var sectionSelection: Binding<RootSection> {
         Binding(
             get: { selectedSection },
@@ -149,10 +188,11 @@ struct ConverterRootView: View {
         NavigationStack(path: $convertPath) {
             HomeView(path: $convertPath, onShowHistory: {
                 sectionSelection.wrappedValue = .history
-            })
+            }, sharedImportRequest: sharedImportRequest)
             .navigationDestination(for: AppRoute.self) { route in
                 destination(for: route, path: $convertPath) {
-                    showConvertRoot()
+                    session.dismissAttempt()
+                    convertPath.removeAll()
                 }
             }
         }
@@ -163,7 +203,8 @@ struct ConverterRootView: View {
             ConversionHistoryListView(path: $historyPath)
                 .navigationDestination(for: AppRoute.self) { route in
                     destination(for: route, path: $historyPath) {
-                        showConvertRoot()
+                        historyPath.removeAll()
+                        if convertPath.isEmpty { selectedSection = .convert }
                     }
                 }
         }
@@ -174,14 +215,6 @@ struct ConverterRootView: View {
             if case .processing = route { return true }
             return false
         }
-    }
-
-
-    private func showConvertRoot() {
-        session.dismissAttempt()
-        convertPath.removeAll()
-        historyPath.removeAll()
-        selectedSection = .convert
     }
 
     @ViewBuilder

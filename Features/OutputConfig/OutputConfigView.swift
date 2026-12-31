@@ -26,7 +26,7 @@ struct OutputConfigForm: View {
                 || viewModel.shouldShowResolution
                 || viewModel.shouldShowFPS
                 || viewModel.shouldShowVideoOutputAudio {
-                Section("Output Options") {
+                Section {
                     if showsPrimaryControls {
                         optionRow("Format") {
                             FormatPicker(
@@ -54,6 +54,14 @@ struct OutputConfigForm: View {
                         optionRow("Audio") {
                             videoAudioQualitySection
                         }
+                    }
+                } header: {
+                    Text("Output Options")
+                } footer: {
+                    if viewModel.isAutoTargetMode {
+                        Text(viewModel.gifSettingsAreEstimates
+                             ? "Estimated. A simple clip comes out sharper and a busy one softer. Lock one to keep it as it is."
+                             : "These may be lowered to reach a smaller target size. Lock one to keep it as it is.")
                     }
                 }
             }
@@ -250,7 +258,7 @@ struct OutputConfigForm: View {
             Text("Custom Size")
         } footer: {
             if let limit = viewModel.customDimensionLimit {
-                Text("Up to \(Int(limit.width.rounded())) × \(Int(limit.height.rounded())), the original size.")
+                Text("Up to \(Int(limit.width.rounded())) × \(Int(limit.height.rounded())), \(viewModel.isCustomSizeLimitedByFormat ? "the largest GIF size" : "the original size").")
             }
         }
     }
@@ -304,9 +312,10 @@ struct OutputConfigForm: View {
             TargetSizeHeader(
                 title: viewModel.targetControlTitle,
                 suggestedMegabytes: viewModel.suggestedTargetSizesMB,
+                destinations: viewModel.targetSizeDestinations,
                 targetSizeBytes: viewModel.targetSizeBytes,
                 titleFont: .title3.bold(),
-                onSelect: viewModel.applyTargetSizeSuggestion
+                onSelect: viewModel.applyTargetSize(megabytes:)
             )
 
             if viewModel.shouldShowSinglePassVideoTargetToggle {

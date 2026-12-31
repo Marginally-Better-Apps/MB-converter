@@ -38,20 +38,21 @@ struct ConversionHistoryListView: View {
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
+                                // The list's tint would otherwise turn this blue.
+                                .tint(Theme.destructive)
                             }
                     }
                 }
 
-                if store.isEnabled {
-                    Section {
-                        Button(role: .destructive) {
-                            Haptics.warning()
-                            isClearAllConfirming = true
-                        } label: {
-                            Text("Clear History")
-                                .frame(maxWidth: .infinity)
-                        }
+                Section {
+                    Button(role: .destructive) {
+                        Haptics.warning()
+                        isClearAllConfirming = true
+                    } label: {
+                        Text("Clear History")
+                            .frame(maxWidth: .infinity)
                     }
+                    .tint(Theme.destructive)
                 }
             }
         }
@@ -92,7 +93,7 @@ struct ConversionHistoryListView: View {
             }
         } message: {
             if let entry = entryPendingDeletion {
-                Text("This removes the result file for \(entry.input.originalFilename) from History.")
+                Text("This removes \(entry.outputFilename) from History.")
             }
         }
     }
@@ -197,7 +198,7 @@ struct ConversionHistoryListView: View {
 
     @ViewBuilder
     private func rowText(entry: ConversionHistoryEntry) -> some View {
-        Text(entry.input.originalFilename)
+        Text(entry.outputFilename)
             .font(.body.weight(.medium))
             .foregroundStyle(Theme.text)
             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)

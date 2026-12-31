@@ -15,6 +15,7 @@ struct InputDetailView: View {
     @State private var selectedEditor: Editor?
     @State private var cachedRun: CachedRun?
     @State private var previewWidth: CGFloat = 0
+    @State private var windowSize: CGSize = .zero
 
     private enum Editor: String, Identifiable {
         case advancedOutput
@@ -43,26 +44,27 @@ struct InputDetailView: View {
         @Bindable var outputConfigViewModel = outputConfigViewModel
 
         ScrollView {
-            Group {
-                if usesSideBySideLayout {
-                    HStack(alignment: .top, spacing: 24) {
-                        mediaCard(viewModel: outputConfigViewModel)
-                            .frame(minWidth: 300, maxWidth: 460)
-                        settingsColumn(viewModel: outputConfigViewModel)
-                    }
-                } else {
-                    VStack(spacing: 26) {
-                        mediaCard(viewModel: outputConfigViewModel)
-                        settingsColumn(viewModel: outputConfigViewModel)
-                    }
-                }
+            // One layout value keeps the preview and its playback alive through rotation.
+            let layout = usesSideBySideLayout
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+                : AnyLayout(VStackLayout(spacing: 26))
+            layout {
+                mediaCard(viewModel: outputConfigViewModel)
+                    .frame(minWidth: usesSideBySideLayout ? 300 : nil,
+                           maxWidth: usesSideBySideLayout ? 460 : .infinity)
+                settingsColumn(viewModel: outputConfigViewModel)
             }
-            .frame(maxWidth: 980)
+            .frame(maxWidth: isTallWindow ? 640 : 980)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            // Count the safe area, so the keyboard can't make a tall window look wide.
+            CGSize(width: proxy.size.width,
+                   height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom)
+        } action: { windowSize = $0 }
         .simultaneousGesture(
             TapGesture().onEnded {
                 dismissKeyboard()
@@ -127,7 +129,7 @@ struct InputDetailView: View {
                     isMirrored: $outputConfigViewModel.isMirrored,
                     showsVideoAudioControls: outputConfigViewModel.selectedFormat.category == .video
                         && outputConfigViewModel.input.audioCodec != nil,
-                    showsVideoSpeedControls: outputConfigViewModel.selectedFormat.category == .video,
+                    showsVideoSpeedControls: outputConfigViewModel.selectedFormat.isMoving,
                     audioEdits: $outputConfigViewModel.audioEdits,
                     videoSpeed: $outputConfigViewModel.videoSpeed,
                     livePhoto: livePhotoEditing(viewModel: outputConfigViewModel),
@@ -139,7 +141,7 @@ struct InputDetailView: View {
                         invalidateCachedRun()
                         trimmedMediaURL = ownedURL
                         if let previousTrimmedURL {
-                            try? FileManager.default.removeItem(at: previousTrimmedURL)
+                            ImportStorage.remove(previousTrimmedURL)
                         }
                     },
                     onSelectKeyPhoto: { time in
@@ -163,11 +165,11 @@ struct InputDetailView: View {
             guard !path.contains(where: Self.isInputDetailRoute(for: viewModel.media)) else { return }
             invalidateCachedRun()
             if let trimmedMediaURL {
-                try? FileManager.default.removeItem(at: trimmedMediaURL)
+                ImportStorage.remove(trimmedMediaURL)
                 self.trimmedMediaURL = nil
             }
             for url in outputConfigViewModel.livePhotoOwnedFileURLs {
-                try? FileManager.default.removeItem(at: url)
+                ImportStorage.remove(url)
             }
         }
         .navigationTitle(isRootSectionActive ? viewModel.media.originalFilename : "")
@@ -211,7 +213,7 @@ struct InputDetailView: View {
                 discardConversion()
             }
         } message: {
-            Text("Your current settings and any cached result for this conversion will be discarded.")
+            Text("Your edits and settings for this file will be lost.")
         }
     }
 
@@ -224,14 +226,14 @@ struct InputDetailView: View {
             Divider()
                 .padding(.horizontal, 16)
 
-            InfoStrip(rows: MetadataFormatter.summaryRows(
-                for: viewModel.input,
-                durationBeforeTrim: viewModel.durationBeforeTrim
-            ))
+            InfoStrip(rows: MetadataFormatter.summaryRows(for: viewModel.input))
             .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 16 : 4)
             .padding(.vertical, 14)
 
-            if let summary = editSummary(viewModel: viewModel) {
+            let summary = [trimSummary(viewModel: viewModel), editSummary(viewModel: viewModel)]
+                .compactMap { $0 }
+                .joined(separator: " · ")
+            if !summary.isEmpty {
                 Label {
                     Text(summary)
                 } icon: {
@@ -311,7 +313,13 @@ struct InputDetailView: View {
 
     /// Fits the media's shape so wide videos don't sit in a tall letterbox.
     private func previewHeight(viewModel: OutputConfigViewModel) -> CGFloat {
-        let maximum: CGFloat = usesSideBySideLayout ? 380 : 320
+        let maximum: CGFloat = if usesSideBySideLayout {
+            380
+        } else if isTallWindow {
+            max(320, windowSize.height * 0.31)
+        } else {
+            320
+        }
         guard !viewModel.isAudioOutput, viewModel.input.category != .audio,
               let dimensions = viewModel.input.dimensions, previewWidth > 0 else {
             return viewModel.isAudioOutput || viewModel.input.category == .audio ? 200 : 260
@@ -322,12 +330,25 @@ struct InputDetailView: View {
         return min(maximum, max(180, fitted.rounded()))
     }
 
+    private func trimSummary(viewModel: OutputConfigViewModel) -> String? {
+        guard viewModel.input.category == .video, let before = viewModel.durationBeforeTrim,
+              let after = viewModel.input.duration, before - after >= 0.5 else { return nil }
+        return "Trimmed from \(MetadataFormatter.durationText(before))"
+    }
+
     private func editSummary(viewModel: OutputConfigViewModel) -> String? {
         if viewModel.isAudioOutput, !viewModel.audioEdits.isIdentity,
            let duration = viewModel.audioOutputDuration {
-            return "Edited audio · \(VideoTrimTimeline.timestamp(duration)) · \(Int((viewModel.audioEdits.volume * 100).rounded()))% · \(String(format: "%.2f×", viewModel.audioEdits.speed)) · \(viewModel.audioEdits.channels.label)"
+            let edits = viewModel.audioEdits
+            var changes: [String] = []
+            if edits.trimStart != 0 || edits.trimEnd != nil || edits.speed != 1 {
+                changes.append(VideoTrimTimeline.timestamp(duration))
+            }
+            if edits.speed != 1 { changes.append(String(format: "%.2f×", edits.speed)) }
+            changes += audioTrackChanges(edits)
+            return (["Edited audio"] + changes).joined(separator: " · ")
         } else if viewModel.input.category == .video,
-                  viewModel.selectedFormat.category == .video {
+                  viewModel.selectedFormat.isMoving {
             return videoEditSummary(viewModel: viewModel)
         } else if viewModel.input.category == .image,
                   let keyPhotoTime = viewModel.livePhotoKeyPhotoTime {
@@ -337,13 +358,20 @@ struct InputDetailView: View {
     }
 
     private func videoEditSummary(viewModel: OutputConfigViewModel) -> String? {
-        let editsAudio = viewModel.input.audioCodec != nil && !viewModel.audioEdits.videoTrackIsIdentity
-        let audio = "\(Int((viewModel.audioEdits.volume * 100).rounded()))% · \(viewModel.audioEdits.channels.label)"
+        let audio = viewModel.shouldShowVideoOutputAudio ? audioTrackChanges(viewModel.audioEdits) : []
         guard viewModel.effectiveVideoSpeed != 1, let duration = viewModel.videoOutputDuration else {
-            return editsAudio ? "Edited video audio · \(audio)" : nil
+            return audio.isEmpty ? nil : (["Edited audio"] + audio).joined(separator: " · ")
         }
-        let speed = "Edited video · \(String(format: "%.2f×", viewModel.effectiveVideoSpeed)) · \(VideoTrimTimeline.timestamp(duration))"
-        return editsAudio ? "\(speed) · audio \(audio)" : speed
+        let speed = ["Edited video", String(format: "%.2f×", viewModel.effectiveVideoSpeed),
+                     VideoTrimTimeline.timestamp(duration)]
+        return (speed + audio).joined(separator: " · ")
+    }
+
+    private func audioTrackChanges(_ edits: AudioEditSettings) -> [String] {
+        var changes: [String] = []
+        if edits.volume != 1 { changes.append("Volume \(Int((edits.volume * 100).rounded()))%") }
+        if edits.channels != .original { changes.append(edits.channels.label) }
+        return changes
     }
 
     /// Matches the Live Photo marker in Photos: a small static tag, not glass
@@ -384,8 +412,13 @@ struct InputDetailView: View {
         }
     }
 
+    /// An iPad window, such as portrait, where two columns would leave the lower half empty.
+    private var isTallWindow: Bool {
+        horizontalSizeClass == .regular && windowSize.height > windowSize.width
+    }
+
     private var usesSideBySideLayout: Bool {
-        horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
+        horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize && !isTallWindow
     }
 
     private func settingsColumn(viewModel: OutputConfigViewModel) -> some View {
@@ -451,8 +484,9 @@ struct InputDetailView: View {
                     TargetSizeHeader(
                         title: viewModel.targetControlTitle,
                         suggestedMegabytes: viewModel.suggestedTargetSizesMB,
+                        destinations: viewModel.targetSizeDestinations,
                         targetSizeBytes: viewModel.targetSizeBytes,
-                        onSelect: viewModel.applyTargetSizeSuggestion
+                        onSelect: viewModel.applyTargetSize(megabytes:)
                     )
                     TargetSizeSlider(
                         sourceSizeBytes: viewModel.targetSizeSliderReferenceBytes,
@@ -523,20 +557,25 @@ struct InputDetailView: View {
                         detail: advancedOutputSummary(viewModel)
                     )
                 }
-
-                Divider()
-                    .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 16 : 62)
             }
 
-            Button {
-                Haptics.impact(.light)
-                selectedEditor = .metadata
-            } label: {
-                editorLinkLabel(
-                    title: "Metadata",
-                    systemImage: "info.circle.fill",
-                    detail: metadataSummary(viewModel)
-                )
+            // GIF has nowhere to store any of it.
+            if viewModel.selectedFormat != .gif {
+                if hasAdvancedOutputOptions(viewModel) {
+                    Divider()
+                        .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 16 : 62)
+                }
+
+                Button {
+                    Haptics.impact(.light)
+                    selectedEditor = .metadata
+                } label: {
+                    editorLinkLabel(
+                        title: "Metadata",
+                        systemImage: "info.circle.fill",
+                        detail: metadataSummary(viewModel)
+                    )
+                }
             }
         }
         .buttonStyle(RowButtonStyle())
@@ -571,7 +610,9 @@ struct InputDetailView: View {
 
     private func editorLinkLabel(title: String, systemImage: String, detail: String) -> some View {
         HStack(spacing: 14) {
-            IconTile(systemImage: systemImage)
+            if !dynamicTypeSize.isAccessibilitySize {
+                IconTile(systemImage: systemImage)
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -604,27 +645,25 @@ struct InputDetailView: View {
             || viewModel.shouldShowSinglePassVideoTargetToggle
     }
 
+    /// Names only what differs from the source, so an untouched file reads as one short phrase.
     private func advancedOutputSummary(_ viewModel: OutputConfigViewModel) -> String {
         var values: [String] = []
-        if viewModel.shouldShowResolution {
-            values.append(
-                viewModel.resolutionOptions.first(where: { $0.id == viewModel.selectedResolutionID })?.label
-                    ?? "Original resolution"
-            )
+        if viewModel.shouldShowResolution, viewModel.selectedResolutionID != "original",
+           let option = viewModel.resolutionOptions.first(where: { $0.id == viewModel.selectedResolutionID }) {
+            let custom = option.id == "custom" ? option.dimensions.map(MetadataFormatter.dimensionsText) : nil
+            values.append(custom ?? option.label)
         }
-        if viewModel.shouldShowFPS {
-            values.append(
-                viewModel.fpsOptions.first(where: { $0.value == viewModel.selectedFPS })?.label
-                    ?? "Original FPS"
-            )
+        if viewModel.shouldShowFPS, let fps = viewModel.selectedFPS {
+            values.append(String(format: "%.0f fps", fps))
         }
-        if viewModel.shouldShowVideoOutputAudio {
-            values.append(viewModel.videoAudioQualitySelectionLabel)
+        if viewModel.shouldShowVideoOutputAudio, viewModel.videoOutputAudioQuality != .auto {
+            values.append("\(viewModel.videoOutputAudioQuality.label) audio")
         }
-        if viewModel.shouldShowSinglePassVideoTargetToggle {
-            values.append(viewModel.usesTwoPassVideoEncoding ? "Two-pass target" : "Single-pass target")
+        if viewModel.usesTwoPassVideoEncoding {
+            values.append("Two-pass")
         }
-        return values.isEmpty ? "Additional encoding controls" : values.joined(separator: " · ")
+        guard !values.isEmpty else { return "Same as original" }
+        return (viewModel.gifSettingsAreEstimates ? "About " : "") + values.joined(separator: " · ")
     }
 
     private func metadataSummary(_ viewModel: OutputConfigViewModel) -> String {
@@ -634,25 +673,48 @@ struct InputDetailView: View {
         if viewModel.isLoadingDiscoveredMetadata {
             return "Reading metadata…"
         }
+        guard !viewModel.metadataFieldRows.isEmpty else { return "No metadata found" }
         let included = viewModel.metadataFieldRows.filter { !$0.isRemoved }.count
         return "\(included) of \(viewModel.metadataFieldRows.count) fields included"
     }
 
+    @ViewBuilder
     private func convertActionBar(viewModel: OutputConfigViewModel) -> some View {
-        Button {
-            Haptics.impact(.medium)
-            handleConvertTap(viewModel: viewModel)
-        } label: {
-            PrimaryActionLabel(title: "Convert", systemImage: "arrow.triangle.2.circlepath")
+        Group {
+            if let message = viewModel.unchangedOutputMessage {
+                // A faded button over scrolling content is easy to miss, so say what to change instead.
+                Label {
+                    Text(message)
+                        .foregroundStyle(Theme.text)
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.tint)
+                }
+                .font(.subheadline)
+                // This card stays pinned over the settings it refers to, so it can't grow without limit.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .glassSurface(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .accessibilityElement(children: .combine)
+            } else {
+                Button {
+                    Haptics.impact(.medium)
+                    handleConvertTap(viewModel: viewModel)
+                } label: {
+                    PrimaryActionLabel(title: "Convert", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .glassButtonStyle(prominent: true)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(Theme.tint)
+                .disabled(!viewModel.canConvert)
+                .accessibilityHint(viewModel.canConvert
+                    ? "Starts the conversion using the selected settings."
+                    : "Available once the file has been read.")
+            }
         }
-        .glassButtonStyle(prominent: true)
-        .buttonBorderShape(.capsule)
-        .controlSize(.large)
-        .tint(Theme.tint)
-        .disabled(!viewModel.canConvert)
-        .accessibilityHint(viewModel.canConvert
-            ? "Starts the conversion using the selected settings."
-            : "Change an output setting to convert this file.")
         .frame(maxWidth: 520)
         .padding(.horizontal, 20)
         .padding(.top, 8)
@@ -712,7 +774,7 @@ struct InputDetailView: View {
         if let time {
             let still = try await LivePhotoKeyPhoto.render(movieURL: movieURL, at: time, metadataFrom: original.url)
             guard !Task.isCancelled else {
-                try? FileManager.default.removeItem(at: still.url)
+                ImportStorage.remove(still.url)
                 throw CancellationError()
             }
             rendered = still
@@ -731,18 +793,27 @@ struct InputDetailView: View {
     private func requestDiscardConfirmation() {
         guard isRootSectionActive, selectedEditor == nil, !isDiscardConfirmationPresented else { return }
         Haptics.impact(.light)
+        // Nothing to lose yet, so Back can simply go back.
+        guard outputConfigViewModel.hasUserChanges else {
+            leaveConversion()
+            return
+        }
         isDiscardConfirmationPresented = true
     }
 
     private func discardConversion() {
         Haptics.warning()
+        leaveConversion()
+    }
+
+    private func leaveConversion() {
         invalidateCachedRun()
-        try? FileManager.default.removeItem(at: viewModel.media.url)
+        ImportStorage.remove(viewModel.media.url)
         for url in outputConfigViewModel.livePhotoOwnedFileURLs {
-            try? FileManager.default.removeItem(at: url)
+            ImportStorage.remove(url)
         }
         if let trimmedMediaURL {
-            try? FileManager.default.removeItem(at: trimmedMediaURL)
+            ImportStorage.remove(trimmedMediaURL)
             self.trimmedMediaURL = nil
         }
         if !path.isEmpty {

@@ -3,6 +3,10 @@ name: Release IPA
 on:
   push:
     branches: [main]
+    # Documentation changes nothing in the app, so it doesn't need a release.
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -14,7 +18,7 @@ defaults:
 
 jobs:
   build:
-    name: Build unsigned iOS IPA
+    name: Test and build unsigned iOS IPA
     if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 90
@@ -34,16 +38,66 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      # Runs early so that a version without release notes fails in seconds.
+      - name: Collect release notes from the changelog
+        run: |
+          version="$(sed -n 's/.*MARKETING_VERSION = \(.*\);/\1/p' Converter.xcodeproj/project.pbxproj | sort -u)"
+          mkdir -p build/ipa-release
+          awk -v version="$version" '
+            /^## / { wanted = $2 == version || $2 == "Unreleased"; next }
+            wanted && !/^Repository build:/
+          ' CHANGELOG.md > build/ipa-release/changes.md
+          if ! grep -q '^- ' build/ipa-release/changes.md; then
+            echo "::error file=CHANGELOG.md::List the changes under \"## $version\" or \"## Unreleased\" before releasing."
+            exit 1
+          fi
+
       - name: Install native build tools
         run: |
           brew install python@3.12 cmake pkg-config autoconf automake libtool
           echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
 
-      - name: Build pinned FFmpeg runtime for iOS
+      - name: Build pinned FFmpeg runtime for iOS and its simulator
         run: |
           python3 -m venv build/ffmpeg/tools
           build/ffmpeg/tools/bin/python -m pip install meson==1.7.2 ninja==1.11.1.3
-          python3 Scripts/BuildFFmpeg.py --platform ios
+          python3 Scripts/BuildFFmpeg.py --platform ios --platform ios-simulator
+
+      - name: Start a simulator
+        id: simulator
+        run: |
+          udid="$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+
+      # A failure here stops the job, so nothing is packaged or published.
+      - name: Test
+        timeout-minutes: 30
+        run: |
+          bash Scripts/TestFormatCapabilities.sh
+          bash Scripts/TestAutoTargetPlanner.sh
+          xcodebuild test \
+            -project Converter.xcodeproj \
+            -scheme Converter \
+            -destination "id=${{ steps.simulator.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build/test.log | xcbeautify --renderer github-actions
+
+      - name: Keep results of failed tests
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-results
+          path: |
+            build/TestResults.xcresult
+            build/test.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Archive and package IPA
         id: ipa
@@ -60,6 +114,7 @@ jobs:
             build/ipa-release/${{ steps.ipa.outputs.ipa_name }}.sha256
             build/ipa-release/MBConverter-corresponding-source.tar.gz
             build/ipa-release/MBConverter-corresponding-source.tar.gz.sha256
+            build/ipa-release/changes.md
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -117,12 +172,15 @@ jobs:
               exit 0
             fi
           else
-            cat > release-notes.md <<EOF
-          Automated iOS build from main.
+            { echo "## What’s new"; cat changes.md; } > release-notes.md
+            cat >> release-notes.md <<EOF
+
+          ## About this build
 
           - Version: $APP_VERSION (build $APP_BUILD)
           - Source commit: $COMMIT_SHA
           - Requires iOS or iPadOS 17 or later.
+          - Built and tested automatically from main.
 
           Download $IPA_NAME and import it into AltStore or Sideloadly to sign and install it with your own Apple account. This IPA is unsigned and cannot be installed directly or uploaded to App Store Connect as-is.
 

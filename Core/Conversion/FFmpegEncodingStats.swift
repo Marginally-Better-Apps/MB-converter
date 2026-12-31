@@ -13,6 +13,8 @@ struct FFmpegEncodingDisplayStats: Equatable, Sendable {
     var processingBackend: String?
     /// Native image encoders report stages and progress instead of video FPS/speed.
     var activity: String?
+    /// Set once when a file came out too big and encoding starts over to fit this many bytes.
+    var refittingBytes: Int64?
 
     var timeSeconds: Double? {
         guard let timeMilliseconds else { return nil }

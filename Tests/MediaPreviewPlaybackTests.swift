@@ -37,6 +37,21 @@ final class MediaPreviewPlaybackTests: XCTestCase {
         XCTFail("Preview preparation timed out")
     }
 
+    func testActivePreviewPlaysAfterAudioSessionSetupAndStopsOnDismissal() async throws {
+        let url = try fixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let playback = MediaPreviewPlayback()
+        defer { playback.stop() }
+        playback.prepare(sourceURL: url, category: .audio)
+        try await waitForPreparation(playback)
+        let player = try XCTUnwrap(playback.player)
+        XCTAssertNil(playback.errorMessage)
+        XCTAssertGreaterThan(player.rate, 0)
+        playback.stop()
+        XCTAssertEqual(player.rate, 0)
+        XCTAssertNil(playback.player)
+    }
+
     func testNativeSourceStaysNativeAndInactivePreparationDoesNotPlay() async throws {
         let url = try fixture()
         defer { try? FileManager.default.removeItem(at: url) }

@@ -42,7 +42,8 @@ final class SystemBackgroundExecution: ConversionBackgroundPlatform {
                 scheduler.submitTaskRequest(request) { error in
                     guard let error else { return }
                     Task { @MainActor in
-                        DiagnosticsLog.shared.record(error: error, context: "Request extended background conversion")
+                        DiagnosticsLog.shared.record(error: error, context: "Request extended background conversion",
+                                                     metadata: ["Fallback": "Limited background time"])
                         failed()
                     }
                 }
@@ -54,7 +55,8 @@ final class SystemBackgroundExecution: ConversionBackgroundPlatform {
             try scheduler.submit(request)
             return true
         } catch {
-            DiagnosticsLog.shared.record(error: error, context: "Request extended background conversion")
+            DiagnosticsLog.shared.record(error: error, context: "Request extended background conversion",
+                                         metadata: ["Fallback": "Limited background time"])
             return false
         }
     }

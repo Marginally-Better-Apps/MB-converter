@@ -72,6 +72,8 @@ final class MediaPreviewPlayback {
                     }
                     try Task.checkCancellation()
                 }
+                if isActive { await PreviewAudioSession.configureForPlayback() }
+                try Task.checkCancellation()
                 guard requestID == id else { return }
                 resource = prepared
                 player = newPlayer
@@ -87,10 +89,7 @@ final class MediaPreviewPlayback {
                         }
                     }
                 }
-                if isActive {
-                    PreviewAudioSession.configureForPlayback()
-                    newPlayer.play()
-                }
+                if isActive { newPlayer.play() }
             } catch {
                 guard !Task.isCancelled, requestID == id else { return }
                 handleFailure(error, sourceURL: sourceURL, category: category, initialTime: initialTime,

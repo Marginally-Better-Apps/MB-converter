@@ -46,12 +46,13 @@ final class DiagnosticsLog: @unchecked Sendable {
                     *map(str, codec_files), "-o", str(work / "libwebp.dylib")], check=True)
     sources = [ROOT / path for path in [
         "Core/Models/VideoColorInfo.swift", "Core/Models/MediaModels.swift",
-        "Core/Conversion/FFmpegEncodingStats.swift", "Core/Conversion/ConversionCore.swift",
+        "Core/Conversion/FFmpegEncodingStats.swift", "Core/Conversion/ConversionCore.swift", "Core/Conversion/GIFPlanning.swift",
         "Core/Conversion/AudioExportParameters.swift", "Core/Compatibility/CodecCapability.swift",
         "Core/Compatibility/FormatMatrix.swift", "Core/Compatibility/FFmpegRuntimeInfo.swift",
         "Core/Inspection/FFmpegMediaProbe.swift", "Core/Inspection/MediaTagDiscovery.swift",
         "Core/Inspection/FFprobeVideoMetadata.swift", "Core/Inspection/MediaInspector.swift",
         "Core/Conversion/FFmpegCommandRunner.swift", "Core/Conversion/MediaPreviewRenderer.swift",
+        "Core/IO/ImportStorage.swift", "Core/IO/ImportError.swift",
         "Features/OutputConfig/OutputConfigViewModel.swift",
         "Tests/PNGDimensionsTests.swift", "Tests/PNGViewModelTests.swift", "Tests/LivePhotoViewModelTests.swift",
         "Tests/WebPFixtures.swift", "Tests/WebPRegressionTests.swift"

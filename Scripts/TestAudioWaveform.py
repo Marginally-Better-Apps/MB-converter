@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test the clipboard waveform sampler on macOS without a simulator.
+"""Test the audio waveform sampler on macOS without a simulator.
 
 --benchmark adds a one-hour sparse PCM file and, when ffmpeg is installed,
 short/long compressed fixtures. Each benchmark runs in a fresh process so its

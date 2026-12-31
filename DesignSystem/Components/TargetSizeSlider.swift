@@ -3,6 +3,7 @@ import SwiftUI
 struct TargetSizeHeader: View {
     let title: String
     let suggestedMegabytes: [Int]
+    let destinations: [SizeDestination]
     let targetSizeBytes: Int64
     var titleFont: Font = .headline
     let onSelect: (Int) -> Void
@@ -37,27 +38,56 @@ struct TargetSizeHeader: View {
             : AnyLayout(HStackLayout(spacing: 6))
         return layout {
             ForEach(suggestedMegabytes, id: \.self) { megabytes in
-                let isSelected = abs(targetSizeBytes - Int64(megabytes) * 1_000_000) <= 1
                 Button {
                     Haptics.selection()
                     onSelect(megabytes)
                 } label: {
-                    Text("\(megabytes) MB")
-                        .font(.footnote.weight(.semibold))
-                        .monospacedDigit()
-                        .fixedSize()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .foregroundStyle(isSelected ? Color.white : Theme.tint)
-                        .background(isSelected ? Theme.tint : Theme.secondaryFill, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    chip("\(megabytes) MB", isSelected: isSelected(megabytes))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Set target size to \(megabytes) megabytes")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityLabel(megabytes == 1 ? "Set target size to 1 megabyte" : "Set target size to \(megabytes) megabytes")
+                .accessibilityAddTraits(isSelected(megabytes) ? .isSelected : [])
+            }
+
+            if !destinations.isEmpty {
+                let selected = destinations.first { isSelected($0.megabytes) }
+                Menu {
+                    Section("Make It Fit") {
+                        ForEach(destinations) { destination in
+                            Button {
+                                Haptics.selection()
+                                onSelect(destination.megabytes)
+                            } label: {
+                                Text(destination.label)
+                                Text("Up to \(destination.megabytes) MB")
+                            }
+                        }
+                    }
+                } label: {
+                    chip(selected?.label ?? "Fit for…", isSelected: selected != nil)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Fit for a destination")
+                .accessibilityValue(selected?.label ?? "None")
             }
         }
+    }
+
+    private func isSelected(_ megabytes: Int) -> Bool {
+        targetSizeBytes == Int64(megabytes) * 1_000_000
+    }
+
+    private func chip(_ title: String, isSelected: Bool) -> some View {
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .monospacedDigit()
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .foregroundStyle(isSelected ? Color.white : Theme.tint)
+            .background(isSelected ? Theme.tint : Theme.secondaryFill, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
     }
 }
 
@@ -75,30 +105,10 @@ struct TargetSizeSlider: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if showsRemuxBadge {
-                        Text("Remux")
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(Theme.tint)
-                        Button {
-                            Haptics.impact(.light)
-                            isRemuxInfoPresented = true
-                        } label: {
-                            Image(systemName: "info.circle")
-                                .font(.body)
-                                .foregroundStyle(Theme.textMuted)
-                                .frame(minWidth: 32, minHeight: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("What is remux?")
-                    } else {
-                        Text(valueLabel ?? MetadataFormatter.bytes(targetBytes))
-                            .font(.title2.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.tint)
-                    }
-                }
+                Text(valueLabel ?? MetadataFormatter.bytes(targetBytes))
+                    .font(.title2.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.tint)
 
                 Spacer(minLength: 0)
 
@@ -123,23 +133,39 @@ struct TargetSizeSlider: View {
             .accessibilityLabel(accessibilityLabel)
             .accessibilityValue(valueLabel ?? MetadataFormatter.bytes(targetBytes))
 
-            if let estimatedLabel, !estimatedLabel.isEmpty {
+            if showsRemuxBadge {
+                Button {
+                    Haptics.impact(.light)
+                    isRemuxInfoPresented = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Stream copy when possible")
+                        Image(systemName: "info.circle")
+                            .accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Explains how this conversion works.")
+            } else if let estimatedLabel, !estimatedLabel.isEmpty {
                 Text(estimatedLabel)
                     .font(.footnote)
                     .foregroundStyle(Theme.textMuted)
             }
         }
-        .alert("What is remux?", isPresented: $isRemuxInfoPresented) {
+        .alert("Stream Copy", isPresented: $isRemuxInfoPresented) {
             Button("OK", role: .cancel) {
                 Haptics.impact(.light)
             }
         } message: {
-            Text("Remux copies compatible streams into the new container without re-encoding (faster, no generation loss). For video, that’s usually the same H.264/HEVC and AAC. For audio output, it applies when the existing codec can live in the target container.")
+            Text("MB Converter tries to copy compatible tracks without changing their quality. If the new file can’t use the original tracks, the app re-encodes them, which can reduce quality.")
         }
     }
 
     private var targetBytes: Int64 {
-        max(minimumSizeBytes, Int64(Double(sourceSizeBytes) * targetFraction))
+        max(minimumSizeBytes, Int64((Double(sourceSizeBytes) * targetFraction).rounded(.toNearestOrEven)))
     }
 
     private var minimumFraction: Double {

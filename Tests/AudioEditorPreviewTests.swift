@@ -44,7 +44,9 @@ final class AudioEditorPreviewTests: XCTestCase {
         preview.play(sourceURL: url, duration: 10, edits: edits, position: 4, onPositionChange: { _ in })
         XCTAssertTrue(preview.playback.player === player, "Unchanged previews should reuse their player and PCM file")
         preview.seek(to: 5, edits: edits)
-        try await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<100 where abs(player.currentTime().seconds - 1.5) > 0.01 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         XCTAssertFalse(preview.playback.isPlaying)
         XCTAssertEqual(player.currentTime().seconds, 1.5, accuracy: 0.01, "Source playhead must map through trim and speed")
         preview.invalidate()

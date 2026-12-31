@@ -24,6 +24,7 @@ enum FormatMatrix {
             [
                 // Same-category
                 .mp4_h264, .mp4_hevc, .mov, .webm,
+                .gif,
                 // Audio extraction
                 .m4a, .mp3, .wav, .aac, .flac, .ogg, .opus
             ]
@@ -42,9 +43,9 @@ enum FormatMatrix {
         return formats.filter { CodecCapability.canEncode($0) }
     }
 
-    /// Video exports offered for a Live Photo's movie, beside its still formats.
+    /// Exports offered for a Live Photo's movie, beside its still formats.
     static var livePhotoVideoOutputs: [OutputFormat] {
-        [OutputFormat.mp4_h264, .mp4_hevc, .mov, .webm].filter { CodecCapability.canEncode($0) }
+        [OutputFormat.mp4_h264, .mp4_hevc, .mov, .webm, .gif].filter { CodecCapability.canEncode($0) }
     }
 
     /// Detects the input category from a file URL.
@@ -66,6 +67,12 @@ enum FormatMatrix {
         // Fall back to extension-based detection for formats UTType doesn't know
         return categoryByExtension(ext)
     }
+
+    /// Types offered in the Files picker. Many supported containers (MKV, MTS, VOB, WTV…) aren't
+    /// movie or audio types to iOS, which greys them out unless each one is listed.
+    static let importContentTypes: [UTType] = [.image, .movie, .audio]
+        + (supportedVideoFilenameExtensions + supportedAudioFilenameExtensions)
+            .compactMap { UTType(filenameExtension: $0) }
 
     /// Fallback for formats UTType doesn't recognize (e.g. webm on some iOS versions).
     private static func categoryByExtension(_ ext: String) -> MediaCategory? {

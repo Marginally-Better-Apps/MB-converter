@@ -32,13 +32,14 @@ def main():
             "import Foundation\nimport CoreGraphics\n" + formatter[formatter.index("struct MetadataRow:"):])
         paths = [
             "Core/Models/MediaModels.swift", "Core/Models/VideoColorInfo.swift",
-            "Core/Conversion/ConversionCore.swift", "Core/Conversion/AudioExportParameters.swift",
+            "Core/Conversion/ConversionCore.swift", "Core/Conversion/GIFPlanning.swift", "Core/Conversion/AudioExportParameters.swift",
             "Core/Conversion/AudioEditRenderer.swift", "Core/Conversion/AudioConverter.swift",
             "Core/Conversion/FFmpegCommandRunner.swift", "Core/Conversion/FFmpegEncodingStats.swift",
             "Core/Conversion/FFmpegMetadataOptions.swift", "Core/Inspection/MediaInspector.swift",
             "Core/Inspection/FFmpegMediaProbe.swift", "Core/Inspection/FFprobeVideoMetadata.swift",
             "Core/Inspection/MediaTagDiscovery.swift", "Core/Compatibility/CodecCapability.swift",
             "Core/Compatibility/FFmpegRuntimeInfo.swift", "Core/Compatibility/FormatMatrix.swift",
+            "Core/IO/ImportStorage.swift", "Core/IO/ImportError.swift",
             "Features/OutputConfig/OutputConfigViewModel.swift", "Tests/AudioEditingTests.swift",
         ]
         run("xcrun", "swiftc", "-swift-version", "5", "-O", "-module-cache-path", work / "modules",

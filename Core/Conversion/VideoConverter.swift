@@ -51,7 +51,7 @@ final class VideoConverter: Converter {
         }
         // Planning, bitrate and progress use the output timeline after the speed change.
         let duration = input.duration.flatMap { $0 > 0 ? $0 / config.videoSpeed : nil }
-        let canStreamCopy = Self.shouldRemux(input: input, config: config)
+        let canStreamCopy = config.canAttemptStreamCopy(from: input)
 
         if let issue = CodecCapability.decodeIssue(videoCodec: input.videoCodec), !canStreamCopy {
             throw ConversionError.codecUnavailable(
@@ -76,8 +76,6 @@ final class VideoConverter: Converter {
             }
         }
 
-        let outputURL = TempStorage.url(for: config.outputFormat)
-        let passLog = TempStorage.url(extension: "log")
         let targetBytes = config.targetSizeBytes ?? input.sizeOnDisk
         let hasAudio = input.audioCodec != nil
         let audioFilterArgument: String
@@ -115,165 +113,183 @@ final class VideoConverter: Converter {
         } else {
             audioFilterArgument = ""
         }
-        var commandConfig = config
-        let audioBitrate: Int
-        var videoKbps: Int
+        let hevcTag = config.outputFormat.ffmpegHEVCContainerTagArg
+        let audioCodec = config.outputFormat == .webm ? "libopus" : "aac"
+        if hasAudio, !FFmpegRuntimeInfo.hasEncoder(audioCodec) {
+            throw ConversionError.codecUnavailable(
+                reason: "\(config.outputFormat.displayName) output requires the \(audioCodec) audio encoder in the bundled FFmpeg runtime."
+            )
+        }
+        let inputPath = FFmpegCommandRunner.quoted(input.url.path)
+        let fastStart = config.outputFormat == .webm ? "" : " -movflags +faststart"
+        let outputMuxer = config.outputFormat.ffmpegOutputMuxerArg
+        let metadata = FFmpegMetadataOptions.outputFlags(config.metadata)
+
+        func encode(_ plan: VideoEncodePlan) async throws -> URL {
+            let outputURL = TempStorage.url(for: config.outputFormat)
+            var commandConfig = config
+            commandConfig.targetDimensions = plan.targetDimensions
+            commandConfig.targetFPS = plan.targetFPS
+            let filters = Self.videoFilters(input: input, config: commandConfig, includesSpeed: true)
+            let fps = Self.fpsArgument(input: input, config: commandConfig)
+            let source = "-y -mb-acceleration auto -i \(inputPath)\(filters)\(fps) -c:v \(videoCodec)\(hevcTag) -b:v \(plan.videoBitrateKbps)k"
+            let audioArguments = hasAudio ? " -c:a \(audioCodec) -b:a \(plan.audioBitrateKbps)k\(audioFilterArgument)" : " -an"
+            let output = "\(audioArguments)\(outputMuxer)\(fastStart)\(metadata) \(FFmpegCommandRunner.quoted(outputURL.path))"
+            do {
+                progress(0)
+                if config.usesTwoPassVideoEncoding {
+                    try await runTwoPasses(source: source, output: output, format: config.outputFormat, duration: duration,
+                                           progress: progress, encodingStats: encodingStats)
+                } else {
+                    try await runner.run(source + output, duration: duration, progress: progress,
+                                         onLogLine: Self.logStatsHandler(for: encodingStats),
+                                         onEncodingStats: encodingStats)
+                }
+                progress(1)
+                return outputURL
+            } catch {
+                try? FileManager.default.removeItem(at: outputURL)
+                throw error
+            }
+        }
+
+        let encoded = try await VideoSizeFitter.encode(
+            // At 100% the user asked for original quality, not for a limit.
+            target: config.prefersRemuxWhenPossible ? nil : config.targetSizeBytes,
+            duration: duration,
+            plan: { budget, retry in
+                Self.encodePlan(input: input, config: config, budget: budget ?? targetBytes, retry: retry,
+                                duration: duration, hasAudio: hasAudio)
+            },
+            onRetry: { encodingStats?(FFmpegEncodingDisplayStats(refittingBytes: $0)) },
+            encode: encode
+        )
+        do {
+            return try await result(for: encoded.url, format: config.outputFormat,
+                                    audioEncodeKbps: hasAudio ? encoded.plan.audioBitrateKbps : nil)
+        } catch {
+            try? FileManager.default.removeItem(at: encoded.url)
+            throw error
+        }
+    }
+
+    private func runTwoPasses(
+        source: String,
+        output: String,
+        format: OutputFormat,
+        duration: TimeInterval?,
+        progress: @escaping @Sendable (Double) -> Void,
+        encodingStats: (@Sendable (FFmpegEncodingDisplayStats) -> Void)?
+    ) async throws {
+        let passLog = TempStorage.url(extension: "log")
+        let discard = TempStorage.url(extension: format.fileExtension)
+        defer {
+            try? FileManager.default.removeItem(at: discard)
+            cleanupPassLogs(passLog)
+        }
+        let logPath = FFmpegCommandRunner.quoted(passLog.path)
+        let analyzed = FFmpegPassProgressEstimate()
+        let analysisStats: @Sendable (FFmpegEncodingDisplayStats) -> Void = { stats in
+            analyzed.record(stats)
+            encodingStats?(stats)
+        }
+        try await runner.run(
+            "\(source) -pass 1 -passlogfile \(logPath) -an\(format.ffmpegFirstPassMuxerArg) \(FFmpegCommandRunner.quoted(discard.path))",
+            duration: duration,
+            progress: { progress($0 * 0.45) },
+            onLogLine: Self.logStatsHandler(for: analysisStats),
+            onEncodingStats: analysisStats
+        )
+        // The first pass reveals the length of streams that don't report one.
+        let knownDuration = duration ?? analyzed.duration
+        if duration == nil, knownDuration != nil { progress(0.45) }
+        try? FileManager.default.removeItem(at: discard)
+        try await runner.run(
+            "\(source) -pass 2 -passlogfile \(logPath)\(output)",
+            duration: knownDuration,
+            progress: { progress(0.45 + $0 * 0.55) },
+            onLogLine: Self.logStatsHandler(for: encodingStats),
+            onEncodingStats: encodingStats
+        )
+    }
+
+    /// Settings that should produce about `budget` bytes. A retry may go below the usual quality floor.
+    private static func encodePlan(
+        input: MediaFile,
+        config: ConversionConfig,
+        budget: Int64,
+        retry: VideoSizeFitter.Retry?,
+        duration: Double?,
+        hasAudio: Bool
+    ) -> VideoEncodePlan {
         let sourceVideoBitrateBps = BitrateCalculator.sourceVideoBitrateBps(
             totalBitrateBps: input.bitrate,
             audioBitrateBps: input.audioBitrate
         )
-
+        var plan = VideoEncodePlan(targetDimensions: config.targetDimensions, targetFPS: config.targetFPS,
+                                   audioBitrateKbps: 0, videoBitrateKbps: 0)
         if config.operationMode == .autoTarget {
-            let plan = AutoTargetPlanner.videoPlan(
-                input: Self.planningInput(input: input, config: config),
-                config: config,
-                includesAudio: hasAudio
-            )
-            commandConfig.targetDimensions = plan.targetDimensions
-            commandConfig.targetFPS = plan.targetFPS
-            audioBitrate = plan.audioBitrateKbps
-            videoKbps = plan.videoBitrateKbps
+            var budgetConfig = config
+            budgetConfig.targetSizeBytes = budget
+            let planningInput = planningInput(input: input, config: config)
+            let automatic = if let retry, retry.encoderAtLimit {
+                AutoTargetPlanner.smallerVideoPlan(than: retry.previous, input: planningInput,
+                                                   config: budgetConfig, includesAudio: hasAudio)
+            } else {
+                AutoTargetPlanner.videoPlan(input: planningInput, config: budgetConfig, includesAudio: hasAudio)
+            }
+            plan = VideoEncodePlan(targetDimensions: automatic.targetDimensions, targetFPS: automatic.targetFPS,
+                                   audioBitrateKbps: automatic.audioBitrateKbps,
+                                   videoBitrateKbps: automatic.videoBitrateKbps)
         } else {
-            let suggestedAudioKbps = hasAudio
-                ? (duration.map { BitrateCalculator.suggestedAudioBitrate(for: targetBytes, durationSec: $0) } ?? 128)
-                : 0
-            let baseRequestedKbps = hasAudio
-                ? (config.preferredAudioBitrateKbps ?? suggestedAudioKbps)
-                : 0
-            let requestedAudioKbps = hasAudio
-                ? BitrateCalculator.capAudioEncodeKbps(
-                    requested: baseRequestedKbps,
+            if hasAudio {
+                let suggested = duration.map {
+                    BitrateCalculator.suggestedAudioBitrate(for: config.targetSizeBytes ?? input.sizeOnDisk, durationSec: $0)
+                } ?? 128
+                let requested = BitrateCalculator.capAudioEncodeKbps(
+                    requested: config.preferredAudioBitrateKbps ?? suggested,
                     sourceBps: input.audioBitrate
                 )
-                : 0
-            audioBitrate = config.outputFormat == .webm
-                ? min(requestedAudioKbps, 128)
-                : requestedAudioKbps
-            let minimumVideoBitrate = BitrateCalculator.minimumVideoBitrateKbps(
-                dimensions: Self.effectiveVideoDimensions(input: input, config: config),
+                plan.audioBitrateKbps = config.outputFormat == .webm ? min(requested, 128) : requested
+            }
+            let minimum = BitrateCalculator.minimumVideoBitrateKbps(
+                dimensions: effectiveVideoDimensions(input: input, config: config),
                 fps: config.targetFPS ?? input.fps,
                 outputFormat: config.outputFormat,
                 sourceVideoBitrateBps: sourceVideoBitrateBps
             )
             if let duration {
-                videoKbps = BitrateCalculator.videoBitrateKbps(
-                    targetBytes: targetBytes,
+                plan.videoBitrateKbps = BitrateCalculator.videoBitrateKbps(
+                    targetBytes: budget,
                     durationSec: duration,
-                    audioBitrateKbps: audioBitrate,
-                    minimumVideoBitrateKbps: minimumVideoBitrate
+                    audioBitrateKbps: plan.audioBitrateKbps,
+                    minimumVideoBitrateKbps: minimum
                 )
-            } else {
-                // Raw/elementary streams (e.g. .m2v) may report unknown duration; keep conversion available
-                // by falling back to a source-informed bitrate heuristic.
-                let sourceVideoKbps = sourceVideoBitrateBps.map { max(1, $0 / 1000) } ?? minimumVideoBitrate
-                videoKbps = max(minimumVideoBitrate, sourceVideoKbps)
             }
         }
-
-        if duration == nil {
-            videoKbps = BitrateCalculator.qualityDrivenVideoBitrateKbps(
+        guard let duration else {
+            // Raw/elementary streams (e.g. .m2v) may not report a length, so bytes can't be planned.
+            var planned = config
+            planned.targetDimensions = plan.targetDimensions
+            planned.targetFPS = plan.targetFPS
+            plan.videoBitrateKbps = BitrateCalculator.qualityDrivenVideoBitrateKbps(
                 quality: config.videoQuality ?? 0.72,
-                dimensions: Self.effectiveVideoDimensions(input: input, config: commandConfig),
-                fps: commandConfig.targetFPS ?? input.fps,
+                dimensions: effectiveVideoDimensions(input: input, config: planned),
+                fps: planned.targetFPS ?? input.fps,
                 outputFormat: config.outputFormat,
                 sourceVideoBitrateBps: sourceVideoBitrateBps
             )
+            return plan
         }
-
-        let hevcTag = config.outputFormat.ffmpegHEVCContainerTagArg
-        let audioArguments: String
-        if hasAudio {
-            let audioCodec = config.outputFormat == .webm ? "libopus" : "aac"
-            guard FFmpegRuntimeInfo.hasEncoder(audioCodec) else {
-                throw ConversionError.codecUnavailable(
-                    reason: "\(config.outputFormat.displayName) output requires the \(audioCodec) audio encoder in the bundled FFmpeg runtime."
-                )
-            }
-            audioArguments = " -c:a \(audioCodec) -b:a \(audioBitrate)k\(audioFilterArgument)"
-        } else {
-            audioArguments = " -an"
-        }
-        let filters = Self.videoFilters(input: input, config: commandConfig, includesSpeed: true)
-        let fps = Self.fpsArgument(input: input, config: commandConfig)
-        let inputPath = FFmpegCommandRunner.quoted(input.url.path)
-        let outputPath = FFmpegCommandRunner.quoted(outputURL.path)
-        let logPath = FFmpegCommandRunner.quoted(passLog.path)
-        let fastStart = config.outputFormat == .webm ? "" : " -movflags +faststart"
-        let outputMuxer = config.outputFormat.ffmpegOutputMuxerArg
-        let pass1Discard = TempStorage.url(extension: config.outputFormat.fileExtension)
-        let pass1DiscardPath = FFmpegCommandRunner.quoted(pass1Discard.path)
-
-        let pass2Meta = FFmpegMetadataOptions.outputFlags(config.metadata)
-        let pass1 = "-y -mb-acceleration auto -i \(inputPath)\(filters)\(fps) -c:v \(videoCodec)\(hevcTag) -b:v \(videoKbps)k -pass 1 -passlogfile \(logPath) -an\(config.outputFormat.ffmpegFirstPassMuxerArg) \(pass1DiscardPath)"
-        let pass2 = "-y -mb-acceleration auto -i \(inputPath)\(filters)\(fps) -c:v \(videoCodec)\(hevcTag) -b:v \(videoKbps)k -pass 2 -passlogfile \(logPath)\(audioArguments)\(outputMuxer)\(fastStart)\(pass2Meta) \(outputPath)"
-        let singlePass = "-y -mb-acceleration auto -i \(inputPath)\(filters)\(fps) -c:v \(videoCodec)\(hevcTag) -b:v \(videoKbps)k\(audioArguments)\(outputMuxer)\(fastStart)\(pass2Meta) \(outputPath)"
-        let pass1Estimate = FFmpegPassProgressEstimate()
-        let pass1Stats: @Sendable (FFmpegEncodingDisplayStats) -> Void = { stats in
-            pass1Estimate.record(stats)
-            encodingStats?(stats)
-        }
-        let pass2Stats: (@Sendable (FFmpegEncodingDisplayStats) -> Void)? = encodingStats
-        let pass1Log = Self.logStatsHandler(for: pass1Stats)
-        let pass2Log = Self.logStatsHandler(for: pass2Stats)
-
-        let durationForPass1 = duration
-
-        func durationForPass2() -> TimeInterval? {
-            duration ?? pass1Estimate.duration
-        }
-
-        func finishAnalyzingIfDurationWasLearned() {
-            guard duration == nil, durationForPass2() != nil else { return }
-            progress(0.45)
-        }
-
-        do {
-            progress(0)
-            if !config.usesTwoPassVideoEncoding {
-                try await runner.run(
-                    singlePass,
-                    duration: duration,
-                    progress: progress,
-                    onLogLine: pass2Log,
-                    onEncodingStats: pass2Stats
-                )
-                progress(1)
-                return try await result(
-                    for: outputURL,
-                    format: config.outputFormat,
-                    audioEncodeKbps: hasAudio ? audioBitrate : nil
-                )
-            }
-
-            try await runner.run(
-                pass1,
-                duration: durationForPass1,
-                progress: { progress($0 * 0.45) },
-                onLogLine: pass1Log,
-                onEncodingStats: pass1Stats
+        if retry != nil {
+            plan.videoBitrateKbps = BitrateCalculator.videoBitrateKbps(
+                targetBytes: budget,
+                durationSec: duration,
+                audioBitrateKbps: plan.audioBitrateKbps,
+                minimumVideoBitrateKbps: VideoSizeFitter.minimumVideoBitrateKbps
             )
-            finishAnalyzingIfDurationWasLearned()
-            try? FileManager.default.removeItem(at: pass1Discard)
-            try await runner.run(
-                pass2,
-                duration: durationForPass2(),
-                progress: { progress(0.45 + $0 * 0.55) },
-                onLogLine: pass2Log,
-                onEncodingStats: pass2Stats
-            )
-            progress(1)
-            cleanupPassLogs(passLog)
-            return try await result(
-                for: outputURL,
-                format: config.outputFormat,
-                audioEncodeKbps: hasAudio ? audioBitrate : nil
-            )
-        } catch {
-            try? FileManager.default.removeItem(at: pass1Discard)
-            try? FileManager.default.removeItem(at: outputURL)
-            cleanupPassLogs(passLog)
-            throw error
         }
+        return plan
     }
 
     private static func logStatsHandler(
@@ -398,20 +414,6 @@ final class VideoConverter: Converter {
         }
     }
 
-    private static func shouldRemux(input: MediaFile, config: ConversionConfig) -> Bool {
-        config.prefersRemuxWhenPossible
-            && config.audioEdits.videoTrackIsIdentity
-            && config.videoSpeed == 1
-            && !(input.videoColor?.isHDR == true && config.outputFormat != .mp4_hevc)
-            && config.cropRegion == nil
-            && config.mediaRotation == .none
-            && !config.isMirrored
-            && config.targetDimensions == nil
-            && config.targetFPS == nil
-            && config.outputFormat.canRemuxVideoCodec(input.videoCodec)
-            && config.outputFormat.canRemuxAudioCodec(input.audioCodec)
-    }
-
     private static func isCancellation(_ error: Error) -> Bool {
         if case ConversionError.cancelled = error {
             return true
@@ -425,6 +427,12 @@ final class VideoConverter: Converter {
 
     private static func videoFilters(input: MediaFile, config: ConversionConfig,
                                      includesSpeed: Bool = false) -> String {
+        let filters = frameFilters(input: input, config: config, includesSpeed: includesSpeed)
+        return filters.isEmpty ? "" : " -vf \(filters.joined(separator: ","))"
+    }
+
+    /// Rotation, mirroring, cropping, scaling and speed, in the order they were edited.
+    static func frameFilters(input: MediaFile, config: ConversionConfig, includesSpeed: Bool) -> [String] {
         var filters: [String] = []
 
         switch config.mediaRotation {
@@ -465,8 +473,7 @@ final class VideoConverter: Converter {
             }
         }
 
-        guard !filters.isEmpty else { return "" }
-        return " -vf \(filters.joined(separator: ","))"
+        return filters
     }
 
     private static func cropFilter(sourceDimensions source: CGSize, crop: CropRegion) -> String? {
@@ -503,7 +510,8 @@ final class VideoConverter: Converter {
             ?? rotatedSource
     }
 
-    private static func planningInput(input: MediaFile, config: ConversionConfig) -> MediaFile {
+    /// The source as the encoder will see it: cropped, turned and at its new speed.
+    static func planningInput(input: MediaFile, config: ConversionConfig) -> MediaFile {
         guard let source = input.dimensions else { return input }
         let rotatedSource = config.mediaRotation.applied(to: source)
         let dimensions: CGSize

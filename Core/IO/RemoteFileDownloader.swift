@@ -48,6 +48,7 @@ struct RemoteFileDownloader {
         do {
             (bytes, response) = try await session.bytes(for: request)
         } catch {
+            try Task.checkCancellation()
             throw ImportError.networkFailed(error.localizedDescription)
         }
         // Header validation can fail before the stream is consumed.
@@ -79,10 +80,14 @@ struct RemoteFileDownloader {
             throw ImportError.couldNotDetermineRemoteFileType
         }
 
-        let outputURL = ImportStorage.url(originalName: "download.\(ext)", fallbackExtension: ext)
+        let outputURL = ImportStorage.url(
+            originalName: Self.suggestedFilename(remoteURL: url, response: http, fileExtension: ext),
+            fallbackExtension: ext,
+            kind: "Download"
+        )
         var completed = false
         defer {
-            if !completed { try? FileManager.default.removeItem(at: outputURL) }
+            if !completed { ImportStorage.remove(outputURL) }
         }
         guard FileManager.default.createFile(atPath: outputURL.path, contents: nil) else {
             throw ImportError.copyFailed("Could not create a temporary file.")
@@ -132,9 +137,9 @@ struct RemoteFileDownloader {
             try handle.close()
         } catch let error as ImportError {
             throw error
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
+            // URLSession reports a cancelled download as its own error.
+            try Task.checkCancellation()
             throw ImportError.networkFailed(error.localizedDescription)
         }
 
@@ -218,6 +223,19 @@ struct RemoteFileDownloader {
         return candidates.map { $0.lowercased() }.first {
             !$0.isEmpty && FormatMatrix.detectCategory(from: URL(fileURLWithPath: "download.\($0)")) != nil
         }
+    }
+
+    /// The name given by the server or the link, ending in the extension chosen for the file.
+    private static func suggestedFilename(remoteURL: URL, response: HTTPURLResponse, fileExtension: String) -> String? {
+        let disposition = response.value(forHTTPHeaderField: "Content-Disposition")
+            .flatMap(filenameFromContentDisposition)
+        return [disposition, response.url?.lastPathComponent, remoteURL.lastPathComponent]
+            .compactMap { name -> String? in
+                guard let name = name.map({ ($0 as NSString).lastPathComponent }), name != "/" else { return nil }
+                let base = (name as NSString).deletingPathExtension
+                return base.isEmpty ? nil : "\(base).\(fileExtension)"
+            }
+            .first
     }
 
     private static func filenameFromContentDisposition(_ value: String) -> String? {

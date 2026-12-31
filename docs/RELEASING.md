@@ -4,21 +4,23 @@
 
 ## Automatic GitHub releases with an IPA
 
-The [Release IPA workflow](../.github/workflows/release.yml) runs on every push to `main`, including merged pull requests. It can also be started from **Actions → Release IPA → Run workflow**, with `main` selected.
+The [Release IPA workflow](../.github/workflows/release.yml) runs on every push to `main`, including merged pull requests, unless the push only changes Markdown files or `docs/`. It can also be started from **Actions → Release IPA → Run workflow**, with `main` selected; that always makes a release, for example when a documentation push follows a failed run.
 
 Each successful run:
 
-1. Installs the native build tools, builds and verifies the pinned FFmpeg runtime from source, and archives the pushed commit for iOS devices with Xcode 26.6 on the `macos-26` GitHub runner. WebP builds from its vendored sources.
-2. Packages an **unsigned IPA** for signing and installation with AltStore or Sideloadly. The app's build number is the workflow run number; the marketing version comes from the Xcode project.
-3. Creates a release such as `v1.1-build.12` with `MB-Converter-1.1-12-unsigned.ipa`, `MBConverter-corresponding-source.tar.gz`, and a SHA-256 checksum for each archive. The source bundle contains matching app/adapter sources, dependency archives, notices, and build configuration.
+1. Reads the release notes from the [changelog](../CHANGELOG.md): the section for the project's marketing version, and "Unreleased" if there is one. With no entries in either, the run stops here.
+2. Installs the native build tools and builds and verifies the pinned FFmpeg runtime from source, with Xcode 26.6 on the `macos-26` GitHub runner. WebP builds from its vendored sources.
+3. Runs the format and target-size checks, then the `ConverterTests` suite on an iPhone simulator. If a test fails, nothing is published and the results are kept as the `test-results` artifact for seven days.
+4. Archives the pushed commit for iOS devices and packages an **unsigned IPA** for signing and installation with AltStore or Sideloadly. The app's build number is the workflow run number; the marketing version comes from the Xcode project.
+5. Creates a release such as `v1.1-build.12` with `MB-Converter-1.1-12-unsigned.ipa`, `MBConverter-corresponding-source.tar.gz`, a SHA-256 checksum for each archive, and those release notes. The source bundle contains matching app/adapter sources, dependency archives, notices, and build configuration.
 
-The workflow publishes only after the IPA passes validation and all four assets upload successfully. A failed upload leaves a draft that a rerun can complete. Rerunning an already published run verifies the expected assets exist and leaves that release intact. A failed build publishes nothing. Build logs are retained as Actions artifacts for seven days; release files are also kept as Actions artifacts for fourteen days and remain attached to the GitHub release afterward.
+The workflow publishes only after the tests pass, the IPA passes validation, and all four assets upload successfully. A failed upload leaves a draft that a rerun can complete. Rerunning an already published run verifies the expected assets exist and leaves that release intact. A failed build publishes nothing. Build logs are retained as Actions artifacts for seven days; release files are also kept as Actions artifacts for fourteen days and remain attached to the GitHub release afterward.
 
 ### Enable it
 
 Commit and push the source, native packages, build scripts, and workflow to `main`. No Apple certificate, provisioning profile, App Store Connect key, or custom GitHub token is needed. The publishing job requests `contents: write` for GitHub's automatic `GITHUB_TOKEN`; the build job has read-only repository access. Repository or organization policies must allow GitHub Actions, the pinned official actions, and release/tag creation. See [GitHub's token permissions documentation](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token).
 
-Change `MARKETING_VERSION` in the Xcode project when you want a new app version. The workflow supplies `CURRENT_PROJECT_VERSION` at build time and does not commit version bumps back to the repository. The `v*-build.*` tag namespace is reserved for this workflow.
+Change `MARKETING_VERSION` in the Xcode project when you want a new app version, and add its changelog section in the same push. The workflow supplies `CURRENT_PROJECT_VERSION` at build time and does not commit version bumps back to the repository. The `v*-build.*` tag namespace is reserved for this workflow.
 
 ### Build the same unsigned IPA locally
 
@@ -30,7 +32,7 @@ BUILD_NUMBER=12 bash Scripts/BuildUnsignedIPA.sh
 
 The IPA, corresponding source bundle, both checksums, and build log appear in `build/ipa-release/`, which is ignored by Git. Omit `BUILD_NUMBER` to use the project's existing build number. An optional first argument changes the output directory.
 
-This release is for sideloading: users must re-sign the IPA with their own account. It does not automatically submit to TestFlight or the App Store. Follow the signed archive process below for App Store distribution.
+This release is for sideloading: users must re-sign the IPA with their own account. Sharing to MB Converter from other apps needs the App Group, so the IPA's two executables carry an ad-hoc signature that lists it. AltStore registers the group under the user's own team, and the app reads the new name from its provisioning profile. If a tool drops the group, or the user removes the app's extension while installing, sharing isn't available and files have to be opened from the app. It does not automatically submit to TestFlight or the App Store. Follow the signed archive process below for App Store distribution.
 
 ## Release configuration
 
@@ -40,12 +42,14 @@ This release is for sideloading: users must re-sign the IPA with their own accou
 | Archive configuration | `Release` |
 | Display name | MB Converter |
 | Bundle identifier | `com.marginallybetter.converter` |
-| Marketing version | `1.1` |
-| Current build number | `3` |
+| Share extension | `ShareExtension`, `com.marginallybetter.converter.share` |
+| App Group | `group.com.marginallybetter.converter`, used by both |
+| Marketing version | `1.2` |
+| Current build number | `4` |
 | Minimum OS | iOS / iPadOS 17.0 |
 | Devices | iPhone and iPad |
 
-Use a build number that has not already been uploaded for this version. Update `CURRENT_PROJECT_VERSION` in both app configurations together. The repository is prepared as 1.1 (3); see the [changelog](../CHANGELOG.md).
+Use a build number that has not already been uploaded for this version. Update `CURRENT_PROJECT_VERSION` in the app and share extension configurations together; App Store Connect expects them to match. The repository is prepared as 1.2 (4); see the [changelog](../CHANGELOG.md).
 
 ## Repository preparation checks — September 28, 2026
 
@@ -55,19 +59,20 @@ Validation for version 1.1 (3) is recorded in [the release validation report](va
 
 - Build and verify the pinned native runtime, resolve the local packages, and run the unsigned Release build in the [build guide](DEVELOPMENT.md).
 - Review and commit the intended source, project, lockfile, docs, and screenshot changes. Keep generated archives, debug symbols, logs, credentials, and screenshot ZIPs out of Git.
-- Select the app's distribution team and verify signing access for the bundle identifier.
+- Select the app's distribution team and verify signing access for both bundle identifiers. The App Group must be registered and enabled for both; Xcode does this with automatic signing.
 - Use an Xcode/SDK version accepted by [Apple's current submission requirements](https://developer.apple.com/news/upcoming-requirements/).
 
 ## Device smoke checks
 
 Use the Release build on a physical iPhone and iPad, including iOS 17 where available. Record the device, OS version, and build number used.
 
-- Import from Photos, Files, the clipboard, and a direct media link. Check cancellation, an invalid link, an unsupported file, and a link exceeding 150 MB.
+- Share a photo, a video, and an MKV file to MB Converter from Photos and Files, with the app closed, open, and converting. Confirm it opens each one, and that several items at once don't offer it.
+- Import from Photos, Files, the clipboard, and a direct media link. Confirm the paste prompt appears only after tapping Clipboard. Check cancellation, an invalid link, an unsupported file, and a link exceeding 150 MB.
 - Convert a photo to JPEG, PNG, HEIC, WebP, and TIFF; verify crop, rotation, resolution, metadata removal, and a target-size conversion.
-- Convert video to H.264 MP4, HEVC MP4, MOV, and WebM, including audio; extract audio to the supported formats. Check trimming, playback, orientation, audio synchronization, HDR preservation, and HDR-to-SDR output.
+- Convert video to H.264 MP4, HEVC MP4, MOV, and WebM, including audio; extract audio to the supported formats. Check trimming, playback, orientation, audio synchronization, HDR preservation, and HDR-to-SDR output. Convert a video to a GIF and confirm its size limit, speed, and looping.
 - Convert audio to MP3, FLAC, Ogg/Vorbis, Opus, M4A, AAC, and WAV; check trim, gain, speed, and channel edits against the preview. Convert an animated GIF to video and a still frame. Import AV1 and verify fallback thumbnails/playback, preparation progress, and cancellation.
 - Cancel an active conversion, retry after a failure, and perform another conversion after success.
-- Preview, rename, save, and share results. Confirm saved files open outside the app.
+- Preview, rename, save, and share results. Save to Photos with access allowed and denied. Confirm saved files open outside the app.
 - Check session-only history after relaunch, saved history after relaunch, and deletion/disabling saved history.
 - Review light/dark appearance, larger text, VoiceOver labels, and iPad rotation. Confirm diagnostics can be opened and exported after an error.
 
@@ -110,7 +115,7 @@ Inspect the archive to confirm:
 
 ## Remaining submission work
 
-Repository preparation does not complete the App Store Connect listing. Before submitting version 1.1:
+Repository preparation does not complete the App Store Connect listing. Before submitting version 1.2:
 
 - Finalize the support URL/contact information and copyright owner marked pending in the [listing copy](app-store-metadata.md).
 - Publish the [Privacy Policy](../PRIVACY.md) at a public URL and make it accessible in the app and listing. Complete App Store Connect's privacy questionnaire against the actual shipped app and dependencies.
@@ -120,4 +125,4 @@ Repository preparation does not complete the App Store Connect listing. Before s
 - Upload screenshots for the iPhone and iPad display sizes requested by App Store Connect. The repository currently contains a 6.5-inch iPhone set; check current requirements and capture any additional required sizes from the final build.
 - Provide review notes explaining that no account is needed and how to import, convert, and share a file. Select the validated build and submit for review.
 
-After version 1.1 is publicly available, tag the source revision used for that App Store release. The [main README](../README.md) already links to the App Store product.
+After version 1.2 is publicly available, tag the source revision used for that App Store release. The [main README](../README.md) already links to the App Store product.

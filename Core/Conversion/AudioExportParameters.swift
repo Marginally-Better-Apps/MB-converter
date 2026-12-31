@@ -5,6 +5,32 @@ enum AudioExportParameters {
     /// Practical AAC cap used by app controls and encode planning.
     static let maxAACKbps: Int = 320
 
+    /// Shared by the estimate and the encoder, including when stream copy fails.
+    static func bitrateKbps(format: OutputFormat, sourceBps: Int?, duration: Double,
+                            targetBytes: Int64?, preferSourceQuality: Bool, override: Int?) -> Int {
+        let ceiling = format == .m4a || format == .aac
+            ? maxAACKbps : BitrateCalculator.maximumAudioEncodeKbps(for: format)
+        let requested: Int
+        if let override {
+            requested = override
+        } else if preferSourceQuality {
+            requested = ceiling
+        } else if let targetBytes {
+            requested = BitrateCalculator.audioBitrateKbps(targetBytes: targetBytes, durationSec: duration)
+        } else {
+            requested = 192
+        }
+        let capped = BitrateCalculator.capAudioEncodeKbps(
+            requested: requested, sourceBps: sourceBps, maximumKbps: ceiling
+        )
+        return max(minimumBitrateKbps(for: format), capped)
+    }
+
+    static func minimumBitrateKbps(for format: OutputFormat) -> Int {
+        // iOS stereo AAC encoding can reject rates below 64 kbps.
+        format == .m4a ? 64 : BitrateCalculator.minAudioBitrateKbps
+    }
+
     static func validate(_ edits: AudioEditSettings, sourceDuration: Double) throws {
         let end = edits.trimEnd ?? sourceDuration
         guard sourceDuration.isFinite, sourceDuration > 0,

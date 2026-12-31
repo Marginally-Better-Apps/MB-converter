@@ -7,10 +7,12 @@ struct ProcessingView: View {
     private let startsConversionAutomatically: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.isRootSectionActive) private var isRootSectionActive
     @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: ProcessingViewModel
     @State private var processingBeganAt = Date()
+    @State private var isShortLayout = false
 
     private let minimumVisibleProcessingDuration: TimeInterval = 0.45
 
@@ -42,6 +44,7 @@ struct ProcessingView: View {
         .floatingBottomBar {
             cancelAction
         }
+        .onGeometryChange(for: Bool.self) { $0.size.height < 720 } action: { isShortLayout = $0 }
         .navigationTitle(isRootSectionActive ? "Converting" : "")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
@@ -54,9 +57,11 @@ struct ProcessingView: View {
             guard scenePhase == .active, let result = viewModel.result else { return }
             await showResult(result)
         }
-        .alert(viewModel.isInterrupted ? "Conversion interrupted" : "Conversion Failed", isPresented: Binding(
+        .alert(viewModel.isInterrupted ? "Conversion Interrupted" : "Conversion Failed", isPresented: Binding(
             get: { scenePhase == .active && viewModel.errorMessage != nil },
-            set: { if !$0 && scenePhase == .active { viewModel.errorMessage = nil } }
+            // Only its buttons clear the error. Leaving the app hides the alert too, and coming back
+            // without it would leave this screen with no way out.
+            set: { _ in }
         )) {
             Button("Back to Settings") {
                 Haptics.impact(.light)
@@ -77,7 +82,7 @@ struct ProcessingView: View {
     }
 
     private var content: some View {
-        VStack(spacing: 28) {
+        VStack(spacing: isShortLayout ? 16 : 28) {
             progressHero
             activityCard
             Text(viewModel.backgroundMode.description)
@@ -95,10 +100,11 @@ struct ProcessingView: View {
 
     /// A large ring like an Apple Watch activity ring, with the status beneath.
     private var progressHero: some View {
-        VStack(spacing: 22) {
+        let diameter: CGFloat = isShortLayout ? 164 : 196
+        return VStack(spacing: isShortLayout ? 12 : 22) {
             ZStack {
                 ProgressRing(progress: viewModel.progressIsDeterminate ? viewModel.overallProgress : nil)
-                    .frame(width: 196, height: 196)
+                    .frame(width: diameter, height: diameter)
 
                 VStack(spacing: 2) {
                     if viewModel.progressIsDeterminate, let progressText = viewModel.overallProgressText {
@@ -112,19 +118,24 @@ struct ProcessingView: View {
                             .font(.system(size: 34, weight: .semibold))
                             .foregroundStyle(Theme.tint)
                     }
-                    Text(viewModel.elapsedText)
-                        .font(.subheadline.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textMuted)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        timeLabel
+                            .frame(maxWidth: diameter - 44)
+                    }
                 }
                 .accessibilityHidden(true)
             }
             .padding(.top, 8)
             .accessibilityElement()
             .accessibilityLabel(viewModel.progressIsDeterminate ? "Conversion progress" : "Conversion in progress. Estimating time remaining.")
-            .accessibilityValue(viewModel.progressIsDeterminate ? (viewModel.overallProgressText ?? "0 percent") : "")
+            .accessibilityValue(viewModel.progressIsDeterminate
+                ? [viewModel.overallProgressText ?? "0 percent", viewModel.remainingText ?? viewModel.elapsedText].joined(separator: ", ")
+                : "")
 
             VStack(spacing: 6) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    timeLabel.accessibilityHidden(viewModel.progressIsDeterminate)
+                }
                 Text(viewModel.passLabel)
                     .font(.title2.bold())
                     .foregroundStyle(Theme.text)
@@ -155,6 +166,14 @@ struct ProcessingView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var timeLabel: some View {
+        Text(viewModel.remainingText ?? viewModel.elapsedText)
+            .font(.subheadline.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(Theme.textMuted)
+            .multilineTextAlignment(.center)
     }
 
     private var activityCard: some View {

@@ -11,18 +11,31 @@ final class UIPasteboard {
     var changeCount = 0
     var itemProviders: [NSItemProvider] = []
     var payloads: [String: Data] = [:]
-    var types: [String] { Array(payloads.keys).sorted() + itemProviders.flatMap(\.registeredTypeIdentifiers) }
-    var image: UIImage?
-    var hasImages: Bool { image != nil || types.contains { UTType($0)?.conforms(to: .image) == true } }
-    var url: URL?
-    var urls: [URL]?
-    func data(forPasteboardType type: String) -> Data? { payloads[type] }
+    /// Accesses that would show the paste prompt on iOS. Advertised types are free to read.
+    private(set) var contentReads = 0
+    private var storedImage: UIImage?
+    private var storedURL: URL?
+    var types: [String] {
+        (storedURL?.isFileURL == true ? [UTType.fileURL.identifier] : [])
+            + Array(payloads.keys).sorted() + itemProviders.flatMap(\.registeredTypeIdentifiers)
+    }
+    var hasImages: Bool { storedImage != nil || types.contains { UTType($0)?.conforms(to: .image) == true } }
+    var image: UIImage? {
+        get { contentReads += 1; return storedImage }
+        set { storedImage = newValue }
+    }
+    var url: URL? {
+        get { contentReads += 1; return storedURL }
+        set { storedURL = newValue }
+    }
+    var urls: [URL]? { contentReads += 1; return storedURL.map { [$0] } }
+    func data(forPasteboardType type: String) -> Data? { contentReads += 1; return payloads[type] }
     func reset(providers: [NSItemProvider] = [], data: [String: Data] = [:]) {
         itemProviders = providers
         payloads = data
-        image = nil
-        url = nil
-        urls = nil
+        storedImage = nil
+        storedURL = nil
+        contentReads = 0
         changeCount += 1
     }
 }
@@ -43,28 +56,10 @@ final class UIImage {
         CGImageDestinationAddImage(destination, cgImage, nil)
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
-    func draw(in rect: CGRect) { UIGraphicsImageRenderer.context?.draw(cgImage, in: rect) }
 }
-final class UIGraphicsImageRendererFormat { var scale: CGFloat = 1 }
-final class UIGraphicsImageRenderer {
-    static var context: CGContext?
-    let size: CGSize
-    init(size: CGSize, format: UIGraphicsImageRendererFormat) { self.size = size }
-    func image(actions: (Int) -> Void) -> UIImage {
-        let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height),
-                                bitsPerComponent: 8, bytesPerRow: 0,
-                                space: CGColorSpaceCreateDeviceRGB(),
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        Self.context = context
-        actions(0)
-        Self.context = nil
-        return UIImage(cgImage: context.makeImage()!)
-    }
-}
-
 enum MediaCategory: String, Sendable { case image, animatedImage, audio, video }
 enum ConversionError: Error { case engineFailed(String), cancelled }
-enum OutputFormat { case mp4_h264, mp4_hevc, mov, webm, m4a, mp3, wav, aac, flac, ogg, opus, jpg, png, heic, webpImage, tiff }
+enum OutputFormat { case gif, mp4_h264, mp4_hevc, mov, webm, m4a, mp3, wav, aac, flac, ogg, opus, jpg, png, heic, webpImage, tiff }
 struct MediaFile {
     let url: URL
     var category: MediaCategory = .image
@@ -84,13 +79,16 @@ enum TempStorage { static func allowAccessWhileLocked(at url: URL) {} }
 struct RemoteDownloadProgress { let bytesReceived: Int64; let totalBytes: Int64? }
 struct RemoteFileDownloader {
     static let maxBytes: Int64 = 150_000_000
+    static var result: () async throws -> URL = { throw ImportError.invalidRemoteURL }
     func download(_ string: String, progress: ((RemoteDownloadProgress) async -> Void)?) async throws -> URL {
-        throw ImportError.invalidRemoteURL
+        await progress?(RemoteDownloadProgress(bytesReceived: 1, totalBytes: 2))
+        return try await Self.result()
     }
 }
 enum Haptics { static func success() {}; static func error() {} }
 final class DiagnosticsLog {
     static let shared = DiagnosticsLog()
-    func record(error: Error, context: String, metadata: [String: String]) {}
+    private(set) var errorCount = 0
+    func record(error: Error, context: String, metadata: [String: String]) { errorCount += 1 }
     func record(message: String, context: String, metadata: [String: String], details: String) {}
 }

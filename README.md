@@ -14,9 +14,9 @@
 
 ## How it works
 
-1. **Pick something**: from Photos, Files, a link, or your clipboard.
-2. **Choose a format and size**: tap 1 MB, 5 MB, or drag the slider.
-3. **Convert, then share or save.** You'll see how much smaller it got.
+1. **Pick something**: from Photos, Files, a link, or your clipboard. Or tap **Share** in another app and choose MB Converter.
+2. **Choose a format and size**: tap 1 MB, 5 MB, drag the slider, or make it fit for email, Discord, or WhatsApp.
+3. **Convert, then save or share.** Save to Photos or Files, and see how much smaller it got.
 
 ## Edit before you export
 
@@ -26,7 +26,7 @@
   <img src="docs/screenshots/metadata.jpg" alt="Choose which metadata to keep" width="200" />
 </p>
 
-- **Photos and videos:** crop, rotate, and trim.
+- **Photos and videos:** crop, rotate, and trim. Pick a crop shape such as square or 9:16.
 - **Audio:** trim, and change the volume, speed, or channels.
 - **Live Photos:** pick a different key photo, or save the motion as a video.
 - **Privacy:** remove location and camera details, or all metadata, in one tap.
@@ -36,7 +36,7 @@
 | | Save as |
 | --- | --- |
 | 📷 Photos | JPEG, PNG, HEIC, WebP, TIFF |
-| 🎬 Videos | MP4 (H.264 / HEVC), MOV, WebM |
+| 🎬 Videos | MP4 (H.264 / HEVC), MOV, WebM, GIF |
 | 🎵 Audio | MP3, M4A, AAC, WAV, FLAC, Ogg, Opus |
 | 🎞️ GIFs | MP4, or a still image |
 

@@ -33,14 +33,15 @@ Use a layout that adapts to your device, with light and dark appearances. Media 
 
 MB Converter is free and open source.
 
-## What's New in Version 1.1
+## What's New in Version 1.2
 
-- More export formats: MP3, FLAC, Ogg/Vorbis, Opus, and WebM, plus AV1 video import.
-- New audio editing: trim, adjust volume and speed, and choose channels with a preview of your edits.
-- Video trimming and improved playback for more media formats.
-- Improved clipboard and link imports, with waveform thumbnails for audio.
-- Background conversion when iOS permits, with progress and interruption handling.
-- Faster WebP encoding, clearer PNG sizing, improved video color handling, and refreshed editing and conversion screens.
+- Open photos, videos, and audio in MB Converter from the share sheet of other apps.
+- Save results to Photos or Files with one button.
+- Turn videos into GIFs that fit a size limit.
+- Make a file fit for email, Discord, or WhatsApp, with target sizes met more closely.
+- Crop to common shapes, such as square, 4:5, and 9:16.
+- Cancel link downloads, and paste from the clipboard only when you ask.
+- A larger preview on iPad in portrait, better support for large text, and fixes for lost edits and interrupted conversions.
 
 ## Keywords (98/100 bytes; ASCII)
 
@@ -56,7 +57,7 @@ https://github.com/Marginally-Better-Apps/MB-converter
 
 ## Version
 
-1.1
+1.2
 
 ## Copyright
 

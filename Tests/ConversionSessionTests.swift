@@ -107,6 +107,27 @@ final class ConversionSessionTests: XCTestCase {
         XCTAssertNil(session.result)
     }
 
+    func testRefittingStartsProgressAgainAndSaysWhy() async {
+        let converter = ManualConverter()
+        let started = expectation(description: "started")
+        converter.didStart = { started.fulfill() }
+        let background = FakeSessionBackground()
+        let session = ProcessingViewModel(background: background, makeConverter: { _, _ in converter },
+                                          recordResult: { _, _, _ in }, validate: { _, _ in }, runsTimer: false)
+        session.start(input: input, config: ConversionConfig(outputFormat: .mp4_h264, targetSizeBytes: 14_000_000))
+        await fulfillment(of: [started], timeout: 2)
+        converter.emit(0.9)
+        await waitUntil { session.progress == 0.9 }
+        converter.emitStats(FFmpegEncodingDisplayStats(refittingBytes: 14_000_000))
+        await waitUntil { session.progress == 0 }
+        XCTAssertTrue(session.passLabel.hasPrefix("Fitting to 14"), session.passLabel)
+        converter.emit(0.3)
+        await waitUntil { session.progress == 0.3 }
+        XCTAssertTrue(session.passLabel.hasPrefix("Fitting to 14"), session.passLabel)
+        session.cancel()
+        converter.fail(ConversionError.cancelled)
+    }
+
     func testUnknownDurationDoesNotPublishFakePercentage() async {
         let converter = ManualConverter()
         let started = expectation(description: "started")
@@ -201,6 +222,7 @@ private final class ManualConverter: Converter, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<ConversionResult, Error>?
     private var progress: (@Sendable (Double) -> Void)?
+    private var stats: (@Sendable (FFmpegEncodingDisplayStats) -> Void)?
     var didStart: (() -> Void)?
     private(set) var cancellations = 0
     func convert(input: MediaFile, config: ConversionConfig, progress: @escaping @Sendable (Double) -> Void,
@@ -209,12 +231,14 @@ private final class ManualConverter: Converter, @unchecked Sendable {
             lock.lock()
             self.continuation = continuation
             self.progress = progress
+            self.stats = encodingStats
             lock.unlock()
             didStart?()
         }
     }
     func cancel() { lock.lock(); cancellations += 1; lock.unlock() }
     func emit(_ value: Double) { lock.lock(); let callback = progress; lock.unlock(); callback?(value) }
+    func emitStats(_ value: FFmpegEncodingDisplayStats) { lock.lock(); let callback = stats; lock.unlock(); callback?(value) }
     func succeed(_ result: ConversionResult) { takeContinuation()?.resume(returning: result) }
     func fail(_ error: Error) { takeContinuation()?.resume(throwing: error) }
     private func takeContinuation() -> CheckedContinuation<ConversionResult, Error>? {

@@ -103,21 +103,15 @@ enum BitrateCalculator {
         return max(minimumVideoBitrateKbps, Int(kbps.rounded()))
     }
 
-    /// Computes the audio bitrate (kbps) for an audio-only target,
-    /// snapped to the nearest standard rate.
+    /// Computes the audio bitrate (kbps) for an audio-only target: the highest standard rate that fits.
     static func audioBitrateKbps(
         targetBytes: Int64,
         durationSec: Double
     ) -> Int {
-        guard durationSec > 0 else { return 128 }
-        let targetBits = Double(targetBytes) * 8.0
-        let raw = Int(((targetBits / durationSec) / 1000.0).rounded())
-        return snappedAudioBitrate(raw)
-    }
-
-    /// Snaps a raw bitrate (kbps) to the nearest standard CBR rate.
-    static func snappedAudioBitrate(_ raw: Int) -> Int {
-        standardAudioBitrates.min(by: { abs($0 - raw) < abs($1 - raw) }) ?? 128
+        guard durationSec.isFinite, durationSec > 0 else { return 128 }
+        return standardAudioBitrates.last { rate in
+            audioBytes(kbps: rate, durationSec: durationSec) <= Double(targetBytes)
+        } ?? minAudioBitrateKbps
     }
 
     /// Estimates total output bytes given video+audio bitrates and duration.
@@ -145,9 +139,14 @@ enum BitrateCalculator {
         maxBitrateKbps: Int = 320
     ) -> Int64 {
         guard durationSec > 0 else { return 1 }
-        let bits = Double(maxBitrateKbps) * 1000.0 * durationSec
-        let withOverhead = bits * (1.0 + muxOverhead)
-        return max(1, Int64((withOverhead / 8.0).rounded(.up)))
+        return max(1, Int64(audioBytes(kbps: maxBitrateKbps, durationSec: durationSec).rounded(.up)))
+    }
+
+    private static func audioBytes(kbps: Int, durationSec: Double) -> Double {
+        // Multiplying a fractional duration back to bytes can overshoot an
+        // exact whole-byte boundary by one floating-point step.
+        let bytesPerSecond = Double(kbps) * 125 * (1 + muxOverhead)
+        return (bytesPerSecond * durationSec).nextDown
     }
 
     /// Caps encode bitrate (kbps) so we never exceed the source track when known (no upsampling).
@@ -349,6 +348,105 @@ enum BitrateCalculator {
     }
 }
 
+// MARK: - Size Fitting
+
+/// One set of encoder settings chosen for a size budget.
+struct VideoEncodePlan: Hashable {
+    var targetDimensions: CGSize?
+    var targetFPS: Double?
+    var audioBitrateKbps: Int
+    var videoBitrateKbps: Int
+
+    func hasSameFrames(as other: VideoEncodePlan) -> Bool {
+        targetDimensions == other.targetDimensions && targetFPS == other.targetFPS
+    }
+}
+
+/// Corrects encodes that come out over the size the user asked for.
+///
+/// VideoToolbox treats a bitrate as advice and can't do a statistics pass, so short or
+/// very small files often land above it. Encoding again with a corrected budget is the
+/// only reliable way under a hard limit such as an attachment size.
+enum VideoSizeFitter {
+    static let maximumAttempts = 4
+    /// Aim a little low, because a corrected encode lands near the new aim, not exactly on it.
+    static let aim = 0.98
+    /// Lower than the planning floor: a rough picture that fits beats a better one that can't be sent.
+    static let minimumVideoBitrateKbps = 40
+
+    /// The size to plan the next encode for, or `nil` when `encodedBytes` already fits.
+    static func nextBudget(target: Int64, encodedBytes: Int64, plan: VideoEncodePlan, duration: Double) -> Int64? {
+        guard encodedBytes > target, target > 0, duration > 0 else { return nil }
+        let bytesPerKbps = 125 * duration
+        let audioBytes = Double(plan.audioBitrateKbps) * bytesPerKbps
+        let videoBytes = Double(encodedBytes) - audioBytes
+        let room = Double(target) * aim - audioBytes
+        let budget: Double
+        if room > 0, videoBytes > 0 {
+            let kbps = Double(plan.videoBitrateKbps) * room / videoBytes
+            budget = (kbps + Double(plan.audioBitrateKbps)) * bytesPerKbps / (1 - BitrateCalculator.muxOverhead)
+        } else {
+            // Audio alone fills the file, so shrink everything in proportion.
+            budget = Double(target) * aim * Double(target) / Double(encodedBytes)
+        }
+        return max(1, Int64(min(budget, Double(target) * aim)))
+    }
+
+    struct Retry {
+        let previous: VideoEncodePlan
+        /// The encoder barely reacted to the last cut in bitrate. Only a smaller picture or fewer frames will help.
+        let encoderAtLimit: Bool
+    }
+
+    /// Runs `encode` until the file fits, keeping the best attempt and deleting the others.
+    static func encode(
+        target: Int64?,
+        duration: Double?,
+        plan makePlan: (_ budget: Int64?, _ retry: Retry?) -> VideoEncodePlan,
+        onRetry: (Int64) -> Void,
+        encode: (VideoEncodePlan) async throws -> URL
+    ) async throws -> (url: URL, plan: VideoEncodePlan) {
+        var plan = makePlan(target, nil)
+        var best = (url: try await encode(plan), plan: plan)
+        guard let target, let duration, duration > 0 else { return best }
+        var bestBytes = fileSize(best.url)
+        var encodedBytes = bestBytes
+        var encoderAtLimit = false
+        do {
+            for _ in 1..<maximumAttempts {
+                guard let corrected = nextBudget(target: target, encodedBytes: encodedBytes, plan: plan, duration: duration)
+                else { break }
+                // A limited encoder makes the measured correction far too strong for a smaller picture.
+                let budget = encoderAtLimit ? Int64(Double(target) * aim) : corrected
+                let next = makePlan(budget, Retry(previous: plan, encoderAtLimit: encoderAtLimit))
+                guard next != plan, !encoderAtLimit || !next.hasSameFrames(as: plan) else { break }
+                onRetry(target)
+                let url = try await encode(next)
+                let previousBytes = encodedBytes
+                encodedBytes = fileSize(url)
+                encoderAtLimit = Double(previousBytes - encodedBytes) < Double(previousBytes - budget) * 2 / 3
+                plan = next
+                if encodedBytes < bestBytes {
+                    try? FileManager.default.removeItem(at: best.url)
+                    best = (url, next)
+                    bestBytes = encodedBytes
+                } else {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: best.url)
+            throw error
+        }
+        return best
+    }
+
+    private static func fileSize(_ url: URL) -> Int64 {
+        let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+        return size?.int64Value ?? 0
+    }
+}
+
 // MARK: - Auto Target Planning
 
 struct AutoTargetVideoPlan: Hashable {
@@ -382,6 +480,24 @@ enum AutoTargetPlanner {
             lockPolicy: config.autoTargetLockPolicy,
             includesAudio: includesAudio
         )
+    }
+
+    /// The next step down in resolution or frame rate from `previous`, or the same
+    /// frames when both are locked or already at their smallest.
+    static func smallerVideoPlan(
+        than previous: VideoEncodePlan,
+        input: MediaFile,
+        config: ConversionConfig,
+        includesAudio: Bool
+    ) -> AutoTargetVideoPlan {
+        var config = config
+        var plan = videoPlan(input: input, config: config, includesAudio: includesAudio)
+        while plan.targetDimensions == previous.targetDimensions, plan.targetFPS == previous.targetFPS,
+              let budget = config.targetSizeBytes, budget > 1 {
+            config.targetSizeBytes = budget * 3 / 4
+            plan = videoPlan(input: input, config: config, includesAudio: includesAudio)
+        }
+        return plan
     }
 
     static func videoPlan(
@@ -787,7 +903,7 @@ enum TempStorage {
         directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
     }
 
-    /// Removes everything under /conversions. Call on app launch and after result dismissal.
+    /// Removes leftovers from a previous app session at launch.
     static func cleanAll() {
         let dir = directory
         guard let contents = try? FileManager.default.contentsOfDirectory(

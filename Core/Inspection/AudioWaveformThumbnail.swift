@@ -1,5 +1,4 @@
 import AudioToolbox
-import CoreGraphics
 import Foundation
 
 /// A small, sampled overview of real audio amplitudes, not a full-resolution waveform.
@@ -81,36 +80,5 @@ enum AudioWaveformThumbnail {
 
         guard let maximum = peaks.max(), maximum > 0 else { return peaks }
         return peaks.map { $0 / maximum }
-    }
-
-    static func image(
-        from url: URL,
-        maxPixelSize: Int,
-        isCancelled: () -> Bool = { false }
-    ) -> CGImage? {
-        guard let peaks = samples(from: url, isCancelled: isCancelled), !isCancelled() else { return nil }
-        let size = min(256, max(1, maxPixelSize))
-        guard let context = CGContext(
-            data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-
-        let side = CGFloat(size)
-        context.setFillColor(CGColor(red: 8 / 255, green: 18 / 255, blue: 30 / 255, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
-        context.setFillColor(CGColor(red: 163 / 255, green: 221 / 255, blue: 1, alpha: 1))
-        let inset = side * 0.12
-        let step = (side - inset * 2) / CGFloat(peaks.count)
-        let width = step * 0.65
-        for (index, peak) in peaks.enumerated() {
-            let height = max(side * 0.015, CGFloat(peak) * side * 0.72)
-            let rect = CGRect(
-                x: inset + CGFloat(index) * step + (step - width) / 2,
-                y: (side - height) / 2, width: width, height: height
-            )
-            context.addPath(CGPath(roundedRect: rect, cornerWidth: width / 2, cornerHeight: width / 2, transform: nil))
-            context.fillPath()
-        }
-        return isCancelled() ? nil : context.makeImage()
     }
 }

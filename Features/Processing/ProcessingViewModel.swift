@@ -61,6 +61,29 @@ final class ProcessingViewModel {
         MetadataFormatter.durationText(elapsedSeconds)
     }
 
+    /// Refreshed once a second, so the estimate doesn't flicker with every progress event.
+    private(set) var remainingText: String?
+
+    /// Assumes the rest runs at the average pace so far, and waits until that pace means something.
+    static func remainingText(progress: Double, elapsed: TimeInterval) -> String? {
+        guard progress >= 0.05, progress < 0.99, elapsed >= 3 else { return nil }
+        let seconds = elapsed * (1 - progress) / progress
+        switch seconds {
+        case ..<5: return "A few sec left"
+        case ..<55: return "\(Int((seconds / 5).rounded(.up)) * 5) sec left"
+        case ..<3_600: return "\(Int((seconds / 60).rounded(.up))) min left"
+        default: return "Over 1 hr left"
+        }
+    }
+
+    private func updateRemainingText() {
+        // The analysis pass runs at a different speed from the encode that follows it.
+        let isAnalyzing = showTwoPassProgress && progress < 0.45
+        remainingText = isRunning && progressIsDeterminate && !isAnalyzing
+            ? Self.remainingText(progress: progress, elapsed: elapsedSeconds - encodeStartedAt)
+            : nil
+    }
+
     /// Stable values for the activity card. Placeholders keep the layout from jumping
     /// while FFmpeg warms up or when a converter does not emit detailed statistics.
     var encoderActivityText: String {
@@ -155,6 +178,10 @@ final class ProcessingViewModel {
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     private var startDate: Date?
     @ObservationIgnored private var startedWorkerID: UUID?
+    /// Shown while encoding again because the file came out over its target.
+    private var refittingLabel: String?
+    /// Elapsed time when the current encode began, so an earlier attempt doesn't skew the estimate.
+    private var encodeStartedAt: TimeInterval = 0
 
     func start(input: MediaFile, config: ConversionConfig) {
         guard !isRunning else { return }
@@ -169,6 +196,9 @@ final class ProcessingViewModel {
         isInterrupted = false
         progress = 0
         elapsedSeconds = 0
+        remainingText = nil
+        refittingLabel = nil
+        encodeStartedAt = 0
         liveStats = nil
         processingBackend = "Preparing…"
         backgroundMode = .preparing
@@ -186,10 +216,12 @@ final class ProcessingViewModel {
         let isVideoOutput = (input.category == .video || input.category == .animatedImage)
             && config.outputFormat.category == .video
         showTwoPassProgress = isVideoOutput && config.usesTwoPassVideoEncoding
-        progressIsDeterminate = !isVideoOutput || Self.hasKnownDuration(input)
+        // Choosing a GIF's colors reads the whole clip before the first frame is written.
+        let isGIF = config.outputFormat == .gif
+        progressIsDeterminate = !isGIF && (!isVideoOutput || Self.hasKnownDuration(input))
         passLabel = progressIsDeterminate
             ? "Preparing..."
-            : (showTwoPassProgress ? "Analyzing source..." : "Reading stream timing...")
+            : (isGIF ? "Choosing colors..." : (showTwoPassProgress ? "Analyzing source..." : "Reading stream timing..."))
         startDate = now()
         startTimer()
         background.start(
@@ -231,6 +263,10 @@ final class ProcessingViewModel {
                     encodingStats: { [weak self] stats in
                         Task { @MainActor in
                             guard let self, self.isCurrent(id) else { return }
+                            if let bytes = stats.refittingBytes {
+                                self.beginRefitting(to: bytes)
+                                return
+                            }
                             if let backend = stats.processingBackend {
                                 self.processingBackend = backend
                             }
@@ -321,17 +357,32 @@ final class ProcessingViewModel {
         return false
     }
 
+    private func beginRefitting(to bytes: Int64) {
+        if let startDate { elapsedSeconds = now().timeIntervalSince(startDate) }
+        encodeStartedAt = elapsedSeconds
+        progress = 0
+        remainingText = nil
+        liveStats = nil
+        let label = "Fitting to \(MetadataFormatter.bytes(bytes))…"
+        refittingLabel = label
+        passLabel = label
+        background.update(fraction: 0, stage: label)
+    }
+
     private func updateProgress(_ value: Double, input: MediaFile, config: ConversionConfig) {
         guard value.isFinite else { return }
         // Some native stages report 1 before output inspection/finalization.
         progress = max(progress, min(0.99, max(0, value)))
         if input.category == .video || input.category == .animatedImage,
-           config.outputFormat.category == .video {
+           config.outputFormat.isMoving {
             if !progressIsDeterminate, value > 0, value < 1 { progressIsDeterminate = true }
             if value >= 1 {
                 passLabel = "Finishing..."
+            } else if let refittingLabel {
+                passLabel = refittingLabel
             } else if !showTwoPassProgress {
-                passLabel = progressIsDeterminate ? "Encoding..." : "Reading stream timing..."
+                passLabel = progressIsDeterminate ? "Encoding..."
+                    : (config.outputFormat == .gif ? "Choosing colors..." : "Reading stream timing...")
             } else if progressIsDeterminate {
                 passLabel = progress < 0.45 ? "Analyzing..." : "Encoding..."
             } else {
@@ -348,6 +399,7 @@ final class ProcessingViewModel {
         timerTask = Task {
             while !Task.isCancelled {
                 if let startDate { elapsedSeconds = now().timeIntervalSince(startDate) }
+                updateRemainingText()
                 background.tick()
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }

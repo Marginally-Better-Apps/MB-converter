@@ -14,6 +14,38 @@ struct FPSOption: Identifiable, Hashable {
     let value: Double?
 }
 
+/// Services with a well-known size limit, for people who know where a file is going but not how big it may be.
+/// Limits checked December 2026.
+enum SizeDestination: String, CaseIterable, Identifiable, Hashable {
+    case email, discord, whatsApp
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .email: "Email"
+        case .discord: "Discord"
+        case .whatsApp: "WhatsApp"
+        }
+    }
+
+    var megabytes: Int {
+        switch self {
+        // Mail allows 20 MB per message (iCloud) or 25 MB (Gmail), and attachments
+        // grow by more than a third when they are encoded for sending.
+        case .email: 14
+        // Without Nitro.
+        case .discord: 20
+        // A video sent as a video rather than as a document.
+        case .whatsApp: 64
+        }
+    }
+
+    func accepts(_ format: OutputFormat) -> Bool {
+        self != .whatsApp || format.category == .video
+    }
+}
+
 /// One editable metadata field in the convert screen (backed by a `DiscoveredMetadataTag`).
 struct MetadataFieldRowModel: Identifiable, Hashable {
     let id: String
@@ -84,18 +116,26 @@ final class OutputConfigViewModel {
 
     var selectedFormat: OutputFormat {
         didSet {
+            // A GIF's size has nothing to do with the video's, so each keeps its own target.
+            if selectedFormat == .gif, oldValue != .gif { fractionBeforeGIF = targetFraction }
             syncLivePhotoSource()
-            selectedResolutionID = "original"
-            // Reset FPS for new format without treating it as a user lock action.
+            // A resolution or frame rate the user locked still applies in the new format
+            // when it is offered there. Everything else starts over.
             isApplyingAutoTarget = true
-            selectedFPS = nil
+            if !isResolutionLocked || !resolutionOptions.contains(where: { $0.id == selectedResolutionID }) {
+                selectedResolutionID = "original"
+                isResolutionLocked = false
+            }
+            if !isFPSLocked || !fpsOptions.contains(where: { $0.value == selectedFPS }) {
+                selectedFPS = nil
+                isFPSLocked = false
+            }
+            if selectedFormat == .gif {
+                applyGIFDefaults()
+            } else if oldValue == .gif, let fractionBeforeGIF {
+                targetFraction = fractionBeforeGIF
+            }
             isApplyingAutoTarget = false
-            if !selectedFormat.supportsTargetSize {
-                operationMode = .manual
-            }
-            if selectedFormat.category != .video {
-                usesSinglePassVideoTargetEncode = false
-            }
             clampTargetFractionToMinimum()
             refreshAutoTargetSelections()
         }
@@ -106,6 +146,11 @@ final class OutputConfigViewModel {
             if operationMode == .autoTarget, !selectedFormat.supportsTargetSize {
                 operationMode = .manual
                 return
+            }
+            if selectedFormat == .gif, operationMode != oldValue {
+                isApplyingAutoTarget = true
+                applyGIFTargetDefault()
+                isApplyingAutoTarget = false
             }
             clampTargetFractionToMinimum()
             refreshAutoTargetSelections()
@@ -179,9 +224,9 @@ final class OutputConfigViewModel {
         isAudioOutput ? audioOutputDuration : videoOutputDuration
     }
 
-    /// Speed applies only when encoding a video into another video.
+    /// Speed applies only when encoding a video into another video or a GIF.
     var effectiveVideoSpeed: Double {
-        input.category == .video && selectedFormat.category == .video ? videoSpeed : 1
+        input.category == .video && selectedFormat.isMoving ? videoSpeed : 1
     }
 
     /// Output length after the video speed change; equals the source otherwise.
@@ -189,8 +234,16 @@ final class OutputConfigViewModel {
         input.duration.map { $0 / effectiveVideoSpeed }
     }
     var webpQuality: Double = 0.82
+    // A size preset can exactly equal the end of the slider. That selection
+    // still has a byte limit, unlike dragging the slider to maximum quality.
+    private var explicitMaximumBytes: Int64?
+    private var usesMaximumQuality: Bool {
+        targetFraction == 1 && (explicitMaximumBytes == nil || explicitMaximumBytes != targetSizeSliderReferenceBytes)
+    }
+
     var targetFraction: Double = 1.0 {
         didSet {
+            explicitMaximumBytes = nil
             syncMegabytesText()
             refreshAutoTargetSelections()
         }
@@ -209,6 +262,7 @@ final class OutputConfigViewModel {
     }
 
     private var isApplyingAutoTarget = false
+    private var fractionBeforeGIF: Double?
     private var sourceWasTrimmed = false
     private(set) var durationBeforeTrim: TimeInterval?
     private(set) var isTrimmingVideo = false
@@ -327,6 +381,7 @@ final class OutputConfigViewModel {
         }
         syncCustomDimensionsFromOriginal()
         clampTargetFractionToMinimum()
+        untouchedSettings = settingsWithoutMetadata
     }
 
     func loadDiscoveredMetadataIfNeeded() async {
@@ -382,12 +437,15 @@ final class OutputConfigViewModel {
                 videoCodec: inspected.videoCodec,
                 videoColor: inspected.videoColor,
                 audioCodec: inspected.audioCodec,
-                containerFormat: inspected.containerFormat
+                containerFormat: inspected.containerFormat,
+                original: previousInput.original ?? OriginalFileInfo(
+                    sizeOnDisk: previousInput.sizeOnDisk, containerFormat: previousInput.containerFormat
+                )
             )
             replaceInput(trimmedMedia)
             return ownedURL
         } catch {
-            try? FileManager.default.removeItem(at: ownedURL)
+            ImportStorage.remove(ownedURL)
             throw error
         }
     }
@@ -462,7 +520,7 @@ final class OutputConfigViewModel {
     /// `rendered` is nil. A previously rendered key photo is deleted.
     func useLivePhotoKeyPhoto(_ rendered: MediaFile?, at time: Double?) {
         guard let original = livePhotoOriginalStill else {
-            if let rendered { try? FileManager.default.removeItem(at: rendered.url) }
+            if let rendered { ImportStorage.remove(rendered.url) }
             return
         }
         let previous = livePhotoStill
@@ -483,7 +541,7 @@ final class OutputConfigViewModel {
             switchLivePhotoSource(to: next)
         }
         if let previous, previous.url != original.url, previous.url != next.url {
-            try? FileManager.default.removeItem(at: previous.url)
+            ImportStorage.remove(previous.url)
         }
         clampTargetFractionToMinimum()
         refreshAutoTargetSelections()
@@ -491,7 +549,7 @@ final class OutputConfigViewModel {
 
     private func syncLivePhotoSource() {
         guard let still = livePhotoStill else { return }
-        switchLivePhotoSource(to: selectedFormat.category == .video ? (livePhotoMovie ?? still) : still)
+        switchLivePhotoSource(to: selectedFormat.isMoving ? (livePhotoMovie ?? still) : still)
     }
 
     private func switchLivePhotoSource(to next: MediaFile) {
@@ -540,6 +598,28 @@ final class OutputConfigViewModel {
         !isTrimmingVideo && !isLoadingDiscoveredMetadata && !wouldProduceUnchangedOutput
     }
 
+    /// Shown beside Convert when it is off because the output would match the source.
+    var unchangedOutputMessage: String? {
+        guard !isTrimmingVideo, !isLoadingDiscoveredMetadata, wouldProduceUnchangedOutput else { return nil }
+        let choices = selectedFormat.supportsTargetSize ? "another format, a smaller size," : "another format"
+        return "Already \(selectedFormat.displayName). Choose \(choices) or edit it first."
+    }
+
+    private var untouchedSettings: ConversionConfig?
+
+    private var settingsWithoutMetadata: ConversionConfig {
+        var config = makeConfig()
+        config.metadata = .default
+        return config
+    }
+
+    /// Whether leaving would lose edits or choices made for this file. Remove All Metadata is
+    /// remembered for the next file, so it doesn't count.
+    var hasUserChanges: Bool {
+        sourceWasTrimmed || livePhotoKeyPhotoTime != nil || hasEditedMetadataFields
+            || settingsWithoutMetadata != untouchedSettings
+    }
+
     /// Compare the effective output with the source, so reverting edits also
     /// disables Convert. A different container or codec is still a conversion.
     private var wouldProduceUnchangedOutput: Bool {
@@ -552,12 +632,10 @@ final class OutputConfigViewModel {
 
         switch input.category {
         case .video:
-            return canRemuxCurrentVideoSelection
-                && !isMirrored
-                && !(input.videoColor?.isHDR == true && selectedFormat != .mp4_hevc)
+            return shouldShowRemuxBadgeOnTargetSize
                 && (!shouldShowVideoOutputAudio || videoOutputAudioQuality == .auto)
         case .audio:
-            return canRemuxCurrentAudioOutput
+            return shouldShowRemuxBadgeOnTargetSize
         case .image:
             guard livePhotoKeyPhotoTime == nil,
                   normalizedCropRegion == nil,
@@ -583,8 +661,11 @@ final class OutputConfigViewModel {
     }
 
     private var hasMetadataChanges: Bool {
-        if removeAllMetadata { return true }
-        return metadataFieldRows.contains { row in
+        removeAllMetadata || hasEditedMetadataFields
+    }
+
+    private var hasEditedMetadataFields: Bool {
+        metadataFieldRows.contains { row in
             if row.isRemoved != row.tag.defaultIsRemoved { return true }
             return !row.isRemoved && row.value != row.tag.value
         }
@@ -640,6 +721,7 @@ final class OutputConfigViewModel {
 
     var resolutionOptions: [ResolutionOption] {
         guard let source = effectiveSourceDimensions, shouldShowResolution else { return [] }
+        if selectedFormat == .gif { return gifResolutionOptions(source: source) }
         let sourceShortEdge = min(source.width, source.height)
         var options = [ResolutionOption(id: "original", label: "Original", dimensions: nil)]
         let presets: [(String, CGFloat)] = [
@@ -661,6 +743,12 @@ final class OutputConfigViewModel {
 
     var fpsOptions: [FPSOption] {
         guard let sourceFPS = input.fps, shouldShowFPS else { return [] }
+        if selectedFormat == .gif {
+            let presets = GIFPlanner.fpsPresets.filter { $0 < sourceFPS - 0.01 }
+                .map { FPSOption(id: "\(Int($0))", label: "\(Int($0))", value: $0) }
+            guard sourceFPS <= GIFPlanner.maximumFPS else { return presets }
+            return [FPSOption(id: "original", label: "\(fpsDisplayText(sourceFPS)) (Source)", value: nil)] + presets
+        }
         var options = [FPSOption(id: "original", label: "\(fpsDisplayText(sourceFPS)) (Source)", value: nil)]
         for fps in [60.0, 30.0, 24.0, 15.0] where fps <= sourceFPS.rounded(.up) {
             if abs(fps - sourceFPS) < 0.01 {
@@ -684,8 +772,7 @@ final class OutputConfigViewModel {
     }
 
     var videoAudioQualitySelectionLabel: String {
-        guard videoOutputAudioQuality == .auto else { return videoOutputAudioQuality.label }
-        return videoAudioSourceLabel
+        videoOutputAudioQuality.label
     }
 
     var videoAudioSourceLabel: String {
@@ -717,7 +804,7 @@ final class OutputConfigViewModel {
     }
 
     var shouldShowFPS: Bool {
-        selectedFormat.category == .video && input.fps != nil
+        selectedFormat.isMoving && input.fps != nil
     }
 
     var shouldShowOperationMode: Bool {
@@ -753,7 +840,7 @@ final class OutputConfigViewModel {
     }
 
     var shouldShowTargetSizeEstimate: Bool {
-        selectedFormat.category == .audio || !isAutoTargetMode || usesVideoQualityFallback
+        selectedFormat.category == .audio || selectedFormat == .gif || !isAutoTargetMode || usesVideoQualityFallback
     }
 
     var isAudioOutput: Bool {
@@ -783,15 +870,6 @@ final class OutputConfigViewModel {
         usesVideoQualityFallback ? "Encode quality" : "Target size"
     }
 
-    /// 100% on the target-size slider enables best-effort remux for compatible audio codecs.
-    private static let targetFractionForMaxQuality: Double = 0.999
-
-    private var isAudioTargetSizeAtMax: Bool {
-        isAudioOutput
-            && selectedFormat.supportsTargetSize
-            && targetFraction >= Self.targetFractionForMaxQuality
-    }
-
     var losslessNote: String? {
         if selectedFormat == .webpImage {
             return "WebP uses quality mode (single pass). Output size is not guaranteed."
@@ -801,24 +879,36 @@ final class OutputConfigViewModel {
 
     var targetSizeBytes: Int64 {
         let ref = targetSizeSliderReferenceBytes
-        return max(targetMinimumSizeBytes, Int64(Double(ref) * targetFraction))
+        return max(targetMinimumSizeBytes, Int64((Double(ref) * targetFraction).rounded(.toNearestOrEven)))
     }
 
+    /// The closest common sizes below the input that these settings can reach.
     var suggestedTargetSizesMB: [Int] {
-        guard shouldShowTargetSize, !usesVideoQualityFallback else { return [] }
-        let minimum = targetMinimumSizeBytes
-        let maximum = targetSizeSliderReferenceBytes
-        // Show the closest common sizes below the input, within the range the
-        // current format and locked settings can actually target.
-        return Array([1, 2, 5, 8, 10, 20, 25, 50, 100].filter { megabytes in
-            let bytes = Int64(megabytes) * 1_000_000
-            return bytes < input.sizeOnDisk && bytes >= minimum && bytes <= maximum
-        }.suffix(3))
+        let common = selectedFormat == .gif ? [1, 2, 5, 8, 10] : [1, 2, 5, 8, 10, 20, 25, 50, 100]
+        let destinations = Set(targetSizeDestinations.map(\.megabytes))
+        let sizes = common.filter { !destinations.contains($0) && canTarget(megabytes: $0) }
+        return Array(sizes.suffix(destinations.isEmpty ? 3 : 2))
     }
 
-    func applyTargetSizeSuggestion(_ megabytes: Int) {
-        guard suggestedTargetSizesMB.contains(megabytes) else { return }
-        targetFraction = Double(megabytes * 1_000_000) / Double(targetSizeSliderReferenceBytes)
+    /// Places the file is too big for now but could be made to fit.
+    var targetSizeDestinations: [SizeDestination] {
+        SizeDestination.allCases.filter { $0.accepts(selectedFormat) && canTarget(megabytes: $0.megabytes) }
+    }
+
+    private func canTarget(megabytes: Int) -> Bool {
+        guard shouldShowTargetSize, !usesVideoQualityFallback else { return false }
+        let bytes = Int64(megabytes) * 1_000_000
+        // A GIF is usually larger than the video it came from.
+        return (bytes < input.sizeOnDisk || selectedFormat == .gif)
+            && bytes >= targetMinimumSizeBytes && bytes <= targetSizeSliderReferenceBytes
+    }
+
+    func applyTargetSize(megabytes: Int) {
+        guard canTarget(megabytes: megabytes) else { return }
+        let bytes = Int64(megabytes) * 1_000_000
+        let reference = targetSizeSliderReferenceBytes
+        targetFraction = Double(bytes) / Double(reference)
+        if bytes == reference { explicitMaximumBytes = bytes }
     }
 
     /// Upper bound for the target-size control (100% = this value). For audio from video, caps at a plausible max audio size, not the whole video.
@@ -833,6 +923,7 @@ final class OutputConfigViewModel {
             let formatCap = estimatedMaximumImageTargetBytes(for: imageSliderReferenceDimensions)
             return max(targetMinimumSizeBytes, min(input.sizeOnDisk, formatCap))
         }
+        if selectedFormat == .gif { return max(targetMinimumSizeBytes, largestGIFTargetBytes) }
         return input.sizeOnDisk
     }
 
@@ -854,11 +945,13 @@ final class OutputConfigViewModel {
         }
 
         switch selectedFormat.category {
-        case .video, .animatedImage:
+        case .animatedImage:
+            return gifSummary
+        case .video:
             if prefersRemuxWhenPossible {
-                return canRemuxCurrentVideoSelection
-                    ? "Max target: remux compatible streams without re-encoding."
-                    : "Max target: remux if compatible; otherwise re-encode."
+                return shouldShowRemuxBadgeOnTargetSize
+                    ? "Stream copy when possible"
+                    : "These settings require re-encoding the video."
             }
 
             if usesVideoQualityFallback {
@@ -878,22 +971,20 @@ final class OutputConfigViewModel {
             }
 
             let duration = videoOutputDuration ?? 1
-            let audio = selectedFormat.category == .video
-                ? videoAudioBitrateKbps(for: targetSizeBytes)
-                : 0
+            let audio = videoAudioBitrateKbps(for: targetSizeBytes)
             let video = BitrateCalculator.videoBitrateKbps(
                 targetBytes: targetSizeBytes,
                 durationSec: duration,
                 audioBitrateKbps: audio,
                 minimumVideoBitrateKbps: minimumVideoBitrateKbps
             )
-            let audioLine = (selectedFormat.category == .video && input.audioCodec != nil)
+            let audioLine = input.audioCodec != nil
                 ? " · audio \(effectiveAudioKbpsString(for: targetSizeBytes))"
                 : ""
             return "Estimated video bitrate: \(MetadataFormatter.bitrateText(video * 1000))\(audioLine)\(singlePassVideoTargetSuffix)"
         case .audio:
-            if isAudioTargetSizeAtMax, canRemuxCurrentAudioOutput {
-                return "Stream copy (remux) at 100% target when codec/container are compatible"
+            if shouldShowRemuxBadgeOnTargetSize {
+                return "Stream copy when possible"
             }
             let planningBytes: Int64 = selectedFormat.supportsTargetSize ? targetSizeBytes : max(1, input.sizeOnDisk)
             return audioLossySummaryLabel(targetBytes: planningBytes)
@@ -903,7 +994,7 @@ final class OutputConfigViewModel {
     }
 
     var shouldShowRemuxBadgeOnTargetSize: Bool {
-        canRemuxCurrentVideoSelection || canRemuxCurrentAudioOutput
+        prefersRemuxWhenPossible && makeConfig().canAttemptStreamCopy(from: input)
     }
 
     func selectResolution(_ option: ResolutionOption) {
@@ -918,12 +1009,16 @@ final class OutputConfigViewModel {
         refreshAutoTargetSelections()
     }
 
-    /// Custom sizes can only scale down: the source (after cropping) is the largest size.
-    var customDimensionLimit: CGSize? { effectiveSourceDimensions }
+    /// Custom sizes can only scale down from the source (after cropping), and GIFs have a lower limit.
+    var customDimensionLimit: CGSize? {
+        selectedFormat == .gif ? effectiveSourceDimensions.map(GIFPlanner.largestDimensions) : effectiveSourceDimensions
+    }
+
+    var isCustomSizeLimitedByFormat: Bool { customDimensionLimit != effectiveSourceDimensions }
 
     func updateCustomWidth(_ text: String) {
         let source = effectiveSourceDimensions
-        customWidthText = Self.customDimensionText(text, maximum: source?.width)
+        customWidthText = Self.customDimensionText(text, maximum: customDimensionLimit?.width)
         guard let width = Double(customWidthText), width > 0, let source else { return }
         if preservesCustomAspectRatio {
             customHeightText = "\(max(1, Int((width * source.height / source.width).rounded())))"
@@ -934,7 +1029,7 @@ final class OutputConfigViewModel {
 
     func updateCustomHeight(_ text: String) {
         let source = effectiveSourceDimensions
-        customHeightText = Self.customDimensionText(text, maximum: source?.height)
+        customHeightText = Self.customDimensionText(text, maximum: customDimensionLimit?.height)
         guard let height = Double(customHeightText), height > 0, let source else { return }
         if preservesCustomAspectRatio {
             customWidthText = "\(max(1, Int((height * source.width / source.height).rounded())))"
@@ -960,6 +1055,7 @@ final class OutputConfigViewModel {
         let ref = Double(targetSizeSliderReferenceBytes)
         guard ref > 0 else { return }
         targetFraction = min(1.0, max(targetMinimumFraction, bytes / ref))
+        if bytes == ref { explicitMaximumBytes = targetSizeSliderReferenceBytes }
     }
 
     func makeConfig() -> ConversionConfig {
@@ -968,7 +1064,7 @@ final class OutputConfigViewModel {
             outputFormat: selectedFormat,
             targetDimensions: resolvedDimensions,
             targetFPS: selectedFPS,
-            targetSizeBytes: selectedFormat.supportsTargetSize ? targetSizeBytes : nil,
+            targetSizeBytes: selectedFormat.supportsTargetSize && !hasUnlimitedGIFSize ? targetSizeBytes : nil,
             cropRegion: normalizedCropRegion,
             mediaRotation: shouldShowCrop ? mediaRotation : .none,
             isMirrored: (input.category == .image || input.category == .video) && isMirrored,
@@ -1022,8 +1118,8 @@ final class OutputConfigViewModel {
               let height = Double(customHeightText),
               width > 0,
               height > 0,
-              let source = effectiveSourceDimensions else { return nil }
-        return CGSize(width: min(width, source.width), height: min(height, source.height))
+              let limit = customDimensionLimit else { return nil }
+        return CGSize(width: min(width, limit.width), height: min(height, limit.height))
     }
 
     private var normalizedCropRegion: CropRegion? {
@@ -1131,7 +1227,10 @@ final class OutputConfigViewModel {
             }
             return minimumImageTargetBytes()
         case .animatedImage:
-            return input.sizeOnDisk
+            // Fewer colors than this looks broken on real footage.
+            guard var smallest = gifSteps.last else { return 1 }
+            smallest.colors = 64
+            return GIFPlanner.bytes(for: smallest, duration: gifDuration)
         }
     }
 
@@ -1174,7 +1273,9 @@ final class OutputConfigViewModel {
     }
 
     private func syncCustomDimensionsFromOriginal() {
-        guard let source = effectiveSourceDimensions, customWidthText.isEmpty || customHeightText.isEmpty else { return }
+        guard let source = customDimensionLimit else { return }
+        let isTooLarge = (Double(customWidthText) ?? 0) > source.width || (Double(customHeightText) ?? 0) > source.height
+        guard customWidthText.isEmpty || customHeightText.isEmpty || isTooLarge else { return }
         customWidthText = "\(Int(source.width.rounded()))"
         customHeightText = "\(Int(source.height.rounded()))"
     }
@@ -1249,40 +1350,19 @@ final class OutputConfigViewModel {
 
     private var prefersRemuxWhenPossible: Bool {
         if input.category == .video, selectedFormat.category == .video {
-            return targetFraction >= 0.999
+            return usesMaximumQuality
         }
         if selectedFormat.category == .audio {
-            return selectedFormat.supportsTargetSize
-                ? targetFraction >= 0.999
-                : true
+            return !selectedFormat.supportsTargetSize || usesMaximumQuality
         }
         return false
     }
 
-    private var canRemuxCurrentVideoSelection: Bool {
-        prefersRemuxWhenPossible
-            && normalizedCropRegion == nil
-            && mediaRotation == .none
-            && resolvedDimensions == nil
-            && selectedFPS == nil
-            && effectiveVideoSpeed == 1
-            && (!includesVideoOutputAudio || audioEdits.videoTrackIsIdentity)
-            && selectedFormat.canRemuxVideoCodec(input.videoCodec)
-            && selectedFormat.canRemuxAudioCodec(input.audioCodec)
-    }
-
-    private var canRemuxCurrentAudioOutput: Bool {
-        prefersRemuxWhenPossible
-            && audioEdits.isIdentity
-            && isAudioOutput
-            && selectedFormat.canRemuxStandaloneAudioCodec(
-                input.audioCodec,
-                inputContainer: input.containerFormat
-            )
-    }
-
     private func audioLossySummaryLabel(targetBytes: Int64) -> String {
         let kbps = audioExportEncodeBitrateKbps(targetBytes: targetBytes)
+        if selectedFormat == .m4a || selectedFormat == .aac {
+            return "Encodes as AAC (lossy) · \(kbps) kbps target"
+        }
         return "Bitrate: \(kbps) kbps"
     }
 
@@ -1353,9 +1433,90 @@ final class OutputConfigViewModel {
             if shouldShowResolution, !isResolutionLocked {
                 applyAutoResolution(plan.targetDimensions)
             }
-        default:
-            break
+        case .animatedImage:
+            guard let plan = currentGIFPlan else { return }
+            if shouldShowResolution, !isResolutionLocked {
+                applyAutoResolution(plan.dimensions == effectiveSourceDimensions ? nil : plan.dimensions)
+            }
+            if shouldShowFPS, !isFPSLocked {
+                selectedFPS = fpsOptions.contains { $0.value == plan.fps } ? plan.fps : nil
+            }
         }
+    }
+
+    // MARK: - GIF
+
+    /// Streams that don't report a length are planned as a short clip; the encoder measures the real one.
+    private var gifDuration: Double {
+        hasKnownDuration(input) ? videoOutputDuration ?? 5 : 5
+    }
+
+    private var gifSteps: [GIFPlan] {
+        guard let source = effectiveSourceDimensions else { return [] }
+        return GIFPlanner.steps(
+            source: source, sourceFPS: input.fps,
+            lockedDimensions: !isAutoTargetMode || isResolutionLocked
+                ? resolvedDimensions ?? GIFPlanner.largestDimensions(for: source) : nil,
+            lockedFPS: !isAutoTargetMode || isFPSLocked ? selectedFPS ?? GIFPlanner.maximumFPS : nil,
+            fine: false
+        )
+    }
+
+    private var currentGIFPlan: GIFPlan? {
+        GIFPlanner.plan(steps: gifSteps, targetBytes: targetSizeBytes, duration: gifDuration)
+    }
+
+    private var largestGIFTargetBytes: Int64 {
+        guard let source = effectiveSourceDimensions else { return GIFPlanner.defaultTargetBytes }
+        let best = GIFPlanner.steps(source: source, sourceFPS: input.fps, lockedDimensions: nil, lockedFPS: nil, fine: false)
+        return min(GIFPlanner.maximumOfferedBytes, best.first.map { GIFPlanner.bytes(for: $0, duration: gifDuration) } ?? 1)
+    }
+
+    /// Someone who picked the resolution and frame rate, and left the size at its highest, wants exactly those.
+    private var hasUnlimitedGIFSize: Bool {
+        selectedFormat == .gif && !isAutoTargetMode && usesMaximumQuality
+    }
+
+    /// How sharp a GIF gets at a given size depends on the clip, which only encoding can tell.
+    var gifSettingsAreEstimates: Bool {
+        selectedFormat == .gif && isAutoTargetMode && !(isResolutionLocked && isFPSLocked)
+    }
+
+    private var gifSummary: String {
+        if gifDuration > 15 {
+            return "GIFs have no sound, and long ones get blurry. Trim the video to a few seconds for a sharper GIF."
+        }
+        if hasUnlimitedGIFSize { return "Full color at any size. GIFs have no sound." }
+        if !isAutoTargetMode { return "Colors are reduced if needed to fit this size. GIFs have no sound." }
+        return "GIFs have no sound. Resolution and frame rate adjust to fit this size."
+    }
+
+    private func gifResolutionOptions(source: CGSize) -> [ResolutionOption] {
+        let shortEdge = Double(min(source.width, source.height))
+        let presets = GIFPlanner.resolutionPresets.filter { $0 < shortEdge }.map { edge in
+            ResolutionOption(id: "\(Int(edge))p", label: "\(Int(edge))p",
+                             dimensions: GIFPlanner.scaled(source, toShortEdge: edge))
+        }
+        let original = shortEdge <= GIFPlanner.maximumShortEdge
+            ? [ResolutionOption(id: "original", label: "Original", dimensions: nil)] : []
+        return original + presets + [ResolutionOption(id: "custom", label: "Custom", dimensions: customDimensions)]
+    }
+
+    private func applyGIFDefaults() {
+        let options = resolutionOptions
+        if !isResolutionLocked {
+            selectedResolutionID = options.contains { $0.id == "480p" } ? "480p" : options.first?.id ?? "original"
+        }
+        if !isFPSLocked {
+            selectedFPS = fpsOptions.contains { $0.value == 15 } ? 15 : nil
+        }
+        applyGIFTargetDefault()
+    }
+
+    private func applyGIFTargetDefault() {
+        targetFraction = isAutoTargetMode
+            ? min(1, Double(GIFPlanner.defaultTargetBytes) / Double(targetSizeSliderReferenceBytes))
+            : 1
     }
 
     private func applyAutoResolution(_ dimensions: CGSize?) {
@@ -1387,7 +1548,7 @@ final class OutputConfigViewModel {
         }) {
             return option.label
         }
-        return "\(Int(dimensions.width.rounded()))x\(Int(dimensions.height.rounded()))"
+        return MetadataFormatter.dimensionsText(dimensions)
     }
 
     private func fpsLabel(for fps: Double?) -> String {
@@ -1430,7 +1591,7 @@ final class OutputConfigViewModel {
             requested: kbps,
             sourceBps: input.audioBitrate
         )
-        kbps = max(minimumAudioBitrateKbps(for: selectedFormat), kbps)
+        kbps = max(AudioExportParameters.minimumBitrateKbps(for: selectedFormat), kbps)
         let candidate = VideoOutputAudioQualityPreset.closestPreset(for: kbps)
         let options = videoAudioQualityOptions
         if options.contains(candidate) {
@@ -1460,43 +1621,18 @@ final class OutputConfigViewModel {
         return videoAudioBitrateKbps(for: planBytes)
     }
 
-    /// Matches `AudioConverter.convert` so target size, quality preset, and source cap match the actual encode.
     private func audioExportEncodeBitrateKbps(targetBytes: Int64) -> Int {
-        let duration = planningDuration ?? 1
-        var bitrate: Int
-        if let override = selectedAudioQualityOverrideKbps(for: targetBytes) {
-            bitrate = override
-        } else if selectedFormat.supportsTargetSize {
-            bitrate = BitrateCalculator.audioBitrateKbps(targetBytes: targetBytes, durationSec: duration)
-        } else {
-            bitrate = 192
-        }
-        let capKbps = (selectedFormat == .m4a || selectedFormat == .aac)
-            ? AudioExportParameters.maxAACKbps
-            : BitrateCalculator.maximumAudioEncodeKbps(for: selectedFormat)
-        bitrate = BitrateCalculator.capAudioEncodeKbps(
-            requested: bitrate,
-            sourceBps: input.category == .video ? input.audioBitrate : input.bitrate,
-            maximumKbps: capKbps
+        AudioExportParameters.bitrateKbps(
+            format: selectedFormat, sourceBps: input.category == .video ? input.audioBitrate : input.bitrate,
+            duration: planningDuration ?? 1, targetBytes: targetBytes, preferSourceQuality: prefersRemuxWhenPossible,
+            override: selectedAudioQualityOverrideKbps(for: targetBytes)
         )
-        return max(minimumAudioBitrateKbps(for: selectedFormat), bitrate)
     }
 
     private func maximumAudioTargetBytes(for format: OutputFormat) -> Int64 {
-        let sourceBps = input.category == .video ? input.audioBitrate : input.bitrate
-        let ceilingKbps: Int
-        if format == .m4a || format == .aac {
-            ceilingKbps = AudioExportParameters.maxAACKbps
-        } else {
-            ceilingKbps = BitrateCalculator.maximumAudioEncodeKbps(for: format)
-        }
-        let maxKbps = max(
-            minimumAudioBitrateKbps(for: format),
-            BitrateCalculator.capAudioEncodeKbps(
-                requested: ceilingKbps,
-                sourceBps: sourceBps,
-                maximumKbps: ceilingKbps
-            )
+        let maxKbps = AudioExportParameters.bitrateKbps(
+            format: format, sourceBps: input.category == .video ? input.audioBitrate : input.bitrate,
+            duration: planningDuration ?? 0, targetBytes: nil, preferSourceQuality: true, override: nil
         )
         return BitrateCalculator.maximumAudioTargetBytes(
             durationSec: planningDuration ?? 0,
@@ -1511,7 +1647,7 @@ final class OutputConfigViewModel {
         let minKbps: Int
         if let override = selectedAudioQualityOverrideKbps(for: max(1, input.sizeOnDisk)) {
             minKbps = max(
-                minimumAudioBitrateKbps(for: selectedFormat),
+                AudioExportParameters.minimumBitrateKbps(for: selectedFormat),
                 BitrateCalculator.capAudioEncodeKbps(
                     requested: override,
                     sourceBps: input.audioBitrate
@@ -1519,7 +1655,7 @@ final class OutputConfigViewModel {
             )
         } else {
             minKbps = max(
-                minimumAudioBitrateKbps(for: selectedFormat),
+                AudioExportParameters.minimumBitrateKbps(for: selectedFormat),
                 BitrateCalculator.capAudioEncodeKbps(
                     requested: BitrateCalculator.minAudioBitrateKbps,
                     sourceBps: input.audioBitrate
@@ -1535,18 +1671,8 @@ final class OutputConfigViewModel {
 
     private func minimumAudioTargetBytes(for format: OutputFormat) -> Int64 {
         guard let duration = planningDuration, duration > 0 else { return 1 }
-        let bits = Double(minimumAudioBitrateKbps(for: format)) * 1000.0 * duration
-        let withOverhead = bits * (1.0 + BitrateCalculator.muxOverhead)
-        return Int64((withOverhead / 8.0).rounded(.up))
-    }
-
-    private func minimumAudioBitrateKbps(for format: OutputFormat) -> Int {
-        switch format {
-        case .m4a:
-            // iOS AAC encoding can reject very low stereo bitrates; 64 kbps is the safe floor.
-            return 64
-        default:
-            return BitrateCalculator.minAudioBitrateKbps
-        }
+        return BitrateCalculator.maximumAudioTargetBytes(
+            durationSec: duration, maxBitrateKbps: AudioExportParameters.minimumBitrateKbps(for: format)
+        )
     }
 }

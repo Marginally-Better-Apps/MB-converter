@@ -11,6 +11,7 @@ final class ClipboardTestProvider: NSItemProvider {
     var hold = false
     var pending: ((URL?, Error?) -> Void)?
     var deleteAfterCallback = false
+    var failure = ClipboardTestProvider.unavailable
     init(types: [String], files: [String: URL] = [:]) {
         self.advertised = types
         self.files = files
@@ -27,7 +28,7 @@ final class ClipboardTestProvider: NSItemProvider {
         if hold { pending = completionHandler }
         else {
             let url = files[typeIdentifier]
-            completionHandler(url, url == nil ? Self.unavailable : nil)
+            completionHandler(url, url == nil ? failure : nil)
             if deleteAfterCallback, let url { try? FileManager.default.removeItem(at: url) }
         }
         return Progress(totalUnitCount: 1)
@@ -36,16 +37,17 @@ final class ClipboardTestProvider: NSItemProvider {
         NSError(domain: NSItemProvider.errorDomain, code: -1000,
                 userInfo: [NSLocalizedDescriptionKey: "Cannot load representation of type public.heic"])
     }
+    /// What iOS reports after "Don't Allow Paste".
+    static var pasteDenied: Error {
+        NSError(domain: NSItemProvider.errorDomain, code: -1000,
+                userInfo: [NSUnderlyingErrorKey: NSError(domain: "PBErrorDomain", code: 13)])
+    }
 }
 
 @main
 struct ClipboardImportTests {
     @MainActor
     static func main() async throws {
-        if CommandLine.arguments.dropFirst().first == "--temporary-directory" {
-            print(FileManager.default.temporaryDirectory.path)
-            return
-        }
         let board = UIPasteboard.general
         let service = ImportService()
         let heic = UTType.heic.identifier
@@ -65,11 +67,10 @@ struct ClipboardImportTests {
         board.reset(providers: [unavailable], data: [png: data])
         let fallbackURL = try await service.importFromPasteboard()
         precondition(fallbackURL.pathExtension == "png")
+        precondition(fallbackURL.lastPathComponent.hasPrefix("Clipboard "), "Unnamed data needs a readable name")
         let fallbackData = try Data(contentsOf: fallbackURL)
         precondition(fallbackData == data)
         try FileManager.default.removeItem(at: fallbackURL)
-        let fallbackPreview = await service.pasteboardPreview(forChangeCount: board.changeCount)
-        precondition(fallbackPreview.readableFileExtension == "png")
 
         // A second file representation works even if the first advertises HEIC.
         let alternate = ClipboardTestProvider(types: [heic, png], files: [png: source])
@@ -77,159 +78,105 @@ struct ClipboardImportTests {
         board.reset(providers: [alternate])
         let alternateURL = try await service.importFromPasteboard()
         precondition(alternate.requested == [heic, png])
-        precondition(alternateURL.pathExtension == "png") // not suggestedName's .heic
+        precondition(alternateURL.lastPathComponent == "original.png") // not suggestedName's .heic
         let alternateData = try Data(contentsOf: alternateURL)
         precondition(alternateData == data)
         precondition(!FileManager.default.fileExists(atPath: source.path))
         try FileManager.default.removeItem(at: alternateURL)
         try data.write(to: source)
 
-        // A stale direct file URL must not be enabled by unrelated provider data.
-        board.reset(data: [png: data])
-        board.url = directory.appendingPathComponent("missing.heic")
-        let missingFilePreview = await service.pasteboardPreview(forChangeCount: board.changeCount)
-        precondition(missingFilePreview.readableFileExtension == nil)
-        board.reset(data: [heic: Data()])
-        let emptyPreview = await service.pasteboardPreview(forChangeCount: board.changeCount)
-        precondition(emptyPreview.readableFileExtension == nil)
-
-        // Advertising HEIC is insufficient; even hasImages must not enable paste.
-        board.reset(providers: [unavailable])
-        let failedPreview = await service.pasteboardPreview(forChangeCount: board.changeCount)
-        precondition(failedPreview.readableFileExtension == nil)
+        // Offering the clipboard row must never load anything: any read shows the
+        // system paste prompt, and only a tap may do that.
+        let untouched = ClipboardTestProvider(types: [heic, png], files: [heic: source, png: source])
+        board.reset(providers: [untouched])
         let model = HomeViewModel()
-        precondition(model.pasteboardImportLabel == nil)
+        model.refreshPasteboardIfNeeded()
         await settle()
-        precondition(model.pasteboardImportLabel == nil)
-        model.refreshPasteboard()
-        precondition(model.pasteboardImportLabel == nil)
+        precondition(model.pasteboardImportLabel == "HEIC")
+        precondition(untouched.requested.isEmpty, "The clipboard was read before the user asked to paste")
+        precondition(board.contentReads == 0, "The clipboard was read before the user asked to paste")
+        let pasted = await model.importFromPasteboard()
+        precondition(pasted != nil && untouched.requested == [heic])
+        ImportStorage.remove(pasted!.url)
 
-        // Availability remains pending until the real representation loads.
-        let delayed = ClipboardTestProvider(types: [png], files: [png: source])
-        delayed.hold = true
-        board.reset(providers: [delayed])
-        model.refreshPasteboard()
-        await waitUntil { delayed.pending != nil }
-        precondition(model.pasteboardImportLabel == nil)
-        delayed.pending?(source, nil)
-        delayed.pending = nil
-        await waitUntil { model.pasteboardImportLabel == "PNG" }
-
-        // A subsequent provider failure disables this clipboard revision and
-        // refresh/onAppear cannot accidentally re-enable its advertised type.
-        delayed.hold = false
-        delayed.files = [:]
-        let failed = await model.importFromPasteboard()
-        precondition(failed == nil)
-        precondition(model.pasteboardImportLabel == nil)
-        model.refreshPasteboard()
-        precondition(model.pasteboardImportLabel == nil)
-
-        // A late success from an old clipboard revision cannot enable a new one.
-        let stale = ClipboardTestProvider(types: [png])
-        stale.hold = true
-        board.reset(providers: [stale])
-        model.refreshPasteboard()
-        await waitUntil { stale.pending != nil }
-        board.reset(providers: [unavailable])
-        model.refreshPasteboard()
-        stale.pending?(source, nil)
-        stale.pending = nil
-        await settle()
-        precondition(model.pasteboardImportLabel == nil)
-
-        // Fresh readable clipboard contents re-enable paste normally.
-        board.reset(data: [png: data])
-        model.refreshPasteboard()
-        await waitUntil { model.pasteboardImportLabel == "PNG" }
-        let stalePreview = await service.pasteboardPreview(forChangeCount: board.changeCount - 1)
-        precondition(stalePreview.readableFileExtension == nil)
-        print("PASS: clipboard fallback, alternate format, callback lifetime, availability, failure caching, and stale results")
-
-        if let fixtureDirectory = CommandLine.arguments.dropFirst().first {
-            try await testThumbnails(in: URL(fileURLWithPath: fixtureDirectory), service: service)
+        // Text and web links aren't media, so the row stays off.
+        for (type, content) in [(UTType.url, "https://example.com/video.mp4"), (UTType.utf8PlainText, "video.mp4")] {
+            board.reset(data: [type.identifier: Data(content.utf8)])
+            if type == .url { board.url = URL(string: content) }
+            model.refreshPasteboardIfNeeded()
+            precondition(model.pasteboardImportLabel == nil)
         }
-    }
+        precondition(board.contentReads == 0)
 
-    @MainActor
-    static func testThumbnails(in directory: URL, service: ImportService) async throws {
-        let board = UIPasteboard.general
-        let fixtures = ["video.wmv", "video.webm", "video.avi", "video.mkv", "video.ts", "video.flv",
-                        "image.jpg", "image.gif", "image.webp", "audio.opus", "audio.ogg", "audio.flac"]
-        for name in fixtures {
-            let url = directory.appendingPathComponent(name)
-            let bytes = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! NSNumber).int64Value
-            board.reset()
-            board.url = url
-            let direct = await service.pasteboardPreview(forChangeCount: board.changeCount, maxPixelSize: 96)
-            precondition(direct.thumbnail != nil, "Missing direct thumbnail for \(name)")
-            precondition(direct.readableFileExtension == url.pathExtension)
-            precondition(direct.fileSizeBytes == bytes)
-            precondition(max(direct.thumbnail!.size.width, direct.thumbnail!.size.height) <= 96)
-            if name.hasPrefix("video") || name.hasPrefix("audio") {
-                precondition((direct.duration ?? 0) > 0, "Missing FFmpeg duration fallback for \(name)")
-            }
-            guard let type = UTType(filenameExtension: url.pathExtension)?.identifier else {
-                preconditionFailure("Missing fixture UTType: \(name)")
-            }
-            let ephemeral = directory.appendingPathComponent("ephemeral.\(url.pathExtension)")
-            try FileManager.default.copyItem(at: url, to: ephemeral)
-            let provider = ClipboardTestProvider(types: [type], files: [type: ephemeral])
-            provider.deleteAfterCallback = true
-            let filesBefore = Set(try FileManager.default.contentsOfDirectory(atPath: ImportStorage.directory.path))
-            board.reset(providers: [provider])
-            let provided = await service.pasteboardPreview(forChangeCount: board.changeCount, maxPixelSize: 96)
-            precondition(provided.thumbnail != nil, "Missing provider thumbnail for \(name)")
-            precondition(!FileManager.default.fileExists(atPath: ephemeral.path), "Fixture must expire in provider callback")
-            let filesAfter = Set(try FileManager.default.contentsOfDirectory(atPath: ImportStorage.directory.path))
-            precondition(filesAfter == filesBefore,
-                         "Preview leaked its provider copy for \(name)")
-            board.reset(data: [type: try Data(contentsOf: url)])
-            let binary = await service.pasteboardPreview(forChangeCount: board.changeCount, maxPixelSize: 96)
-            precondition(binary.thumbnail != nil, "Missing data thumbnail for \(name)")
-            print("PASS: \(name) clipboard thumbnails via direct file, expired provider, and raw data")
-        }
-
-        // Exercise the fallback sampler even on hosts whose native decoder supports Opus.
-        let sample = try await MediaPreviewRenderer.renderAudioThumbnailSample(
-            sourceURL: directory.appendingPathComponent("long.opus")
-        )
-        defer { try? FileManager.default.removeItem(at: sample) }
-        let probe = FFmpegMediaProbe.probe(at: sample)!
-        precondition((probe.format?.duration ?? 0) > 11 && (probe.format?.duration ?? 100) <= 12.1,
-                     "A clipboard waveform must not decode an entire long recording")
-        precondition(AudioWaveformThumbnail.image(from: sample, maxPixelSize: 96) != nil)
-
-        // Cancelling a pending provider must not copy its file or publish a late thumbnail.
-        let wmv = directory.appendingPathComponent("video.wmv")
-        let type = UTType(filenameExtension: "wmv")!.identifier
-        let delayed = ClipboardTestProvider(types: [type], files: [type: wmv])
-        delayed.hold = true
-        board.reset(providers: [delayed])
-        let count = board.changeCount
-        let request = Task { await service.pasteboardPreview(forChangeCount: count) }
-        await waitUntil { delayed.pending != nil }
-        request.cancel()
-        delayed.pending?(wmv, nil)
-        delayed.pending = nil
-        let cancelled = await request.value
-        precondition(cancelled.thumbnail == nil && cancelled.readableFileExtension == nil)
-        precondition(FileManager.default.fileExists(atPath: wmv.path))
-
-        // Home must publish the WMV poster to the row and ignore a prior revision's async data decoding.
-        board.reset(data: [type: try Data(contentsOf: wmv)])
-        let model = HomeViewModel()
-        await waitUntil { model.pasteboardPreviewThumbnail != nil }
-        precondition(model.pasteboardImportLabel == "WMV")
-        let revision = board.changeCount
-        let staleData = Task { await service.pasteboardPreview(forChangeCount: revision) }
-        await Task.yield()
+        // A copied file only advertises that it is one.
         board.reset()
-        model.refreshPasteboard()
-        let staleResult = await staleData.value
-        precondition(staleResult.thumbnail == nil && staleResult.readableFileExtension == nil)
-        precondition(model.pasteboardPreviewThumbnail == nil)
-        print("PASS: bounded FFmpeg waveform, cancelled provider and original-file preservation")
+        board.url = source
+        model.refreshPasteboardIfNeeded()
+        precondition(model.pasteboardImportLabel == "File" && board.contentReads == 0)
+        let file = await model.importFromPasteboard()
+        precondition(file != nil)
+        ImportStorage.remove(file!.url)
+
+        // An item that can't be read isn't offered again until something else is copied.
+        board.reset(providers: [ClipboardTestProvider(types: [heic])])
+        model.refreshPasteboardIfNeeded()
+        precondition(model.pasteboardImportLabel == "HEIC")
+        let failed = await model.importFromPasteboard()
+        precondition(failed == nil && model.errorMessage != nil)
+        precondition(model.pasteboardImportLabel == nil && !model.isPasteboardAccessDenied)
+        model.refreshPasteboardIfNeeded()
+        precondition(model.pasteboardImportLabel == nil)
+        board.reset(data: [png: data])
+        model.refreshPasteboardIfNeeded()
+        precondition(model.pasteboardImportLabel == "PNG")
+
+        // Declining the prompt keeps the row usable, asks once, and works on a retry.
+        let denied = ClipboardTestProvider(types: [heic, png])
+        denied.failure = ClipboardTestProvider.pasteDenied
+        board.reset(providers: [denied])
+        model.refreshPasteboardIfNeeded()
+        let refused = await model.importFromPasteboard()
+        precondition(refused == nil && model.isPasteboardAccessDenied && model.pasteboardImportLabel != nil)
+        precondition(denied.requested == [heic], "A refusal must not trigger more prompts")
+        precondition(model.errorMessage == ImportError.pasteNotAllowed.localizedDescription)
+        denied.files = [heic: source, png: source]
+        let retried = await model.importFromPasteboard()
+        precondition(retried != nil && !model.isPasteboardAccessDenied)
+        ImportStorage.remove(retried!.url)
+
+        // The result of an old item can't change what is offered for a new one.
+        let slow = ClipboardTestProvider(types: [png])
+        slow.hold = true
+        board.reset(providers: [slow])
+        model.refreshPasteboardIfNeeded()
+        let request = Task { await model.importFromPasteboard() }
+        await waitUntil { slow.pending != nil }
+        board.reset(data: [png: data])
+        model.refreshPasteboardIfNeeded()
+        slow.pending?(nil, ClipboardTestProvider.pasteDenied)
+        _ = await request.value
+        precondition(model.pasteboardImportLabel == "PNG" && !model.isPasteboardAccessDenied)
+
+        // Cancelling a link download is quiet: no alert, no Error Log entry.
+        RemoteFileDownloader.result = { try await Task.sleep(for: .seconds(60)); return source }
+        let errorsBefore = DiagnosticsLog.shared.errorCount
+        model.errorMessage = nil
+        let download = Task { await model.importFromRemoteLink("https://example.com/video.mp4") }
+        await waitUntil { model.remoteDownloadProgress?.bytesReceived == 1 }
+        model.cancelDownload()
+        let downloaded = await download.value
+        precondition(downloaded == nil && model.errorMessage == nil && !model.isImporting)
+        precondition(model.remoteDownloadProgress == nil)
+        precondition(DiagnosticsLog.shared.errorCount == errorsBefore)
+
+        // A file that arrives just as the user cancels isn't opened or left behind.
+        let late = try ImportStorage.copyFile(at: source, originalName: "late.png", fallbackExtension: "png")
+        RemoteFileDownloader.result = { withUnsafeCurrentTask { $0?.cancel() }; return late }
+        let lateResult = await model.importFromRemoteLink("https://example.com/late.png")
+        precondition(lateResult == nil && model.errorMessage == nil)
+        precondition(!FileManager.default.fileExists(atPath: late.path))
+
+        print("PASS: clipboard untouched until paste, fallback, alternate format, callback lifetime, failure caching, declined paste, stale results, and cancelled downloads")
     }
 
     @MainActor

@@ -2,12 +2,13 @@ import Combine
 import Foundation
 import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct HomeView: View {
     @Binding var path: [AppRoute]
     /// Opens the History tab from the Recent shelf.
     var onShowHistory: (() -> Void)? = nil
+    /// Changes when a file from the share extension should open.
+    var sharedImportRequest = 0
     /// Preview-only state injection. Production call sites use the default `nil` value.
     var previewImportProgress: RemoteDownloadProgress? = nil
 
@@ -67,7 +68,7 @@ struct HomeView: View {
         .settingsToolbarButton()
         .fileImporter(
             isPresented: $isFileImporterPresented,
-            allowedContentTypes: Self.allowedContentTypes,
+            allowedContentTypes: FormatMatrix.importContentTypes,
             allowsMultipleSelection: false
         ) { result in
             handleFileImporter(result)
@@ -88,25 +89,33 @@ struct HomeView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
-                viewModel.refreshPasteboard()
+                viewModel.refreshPasteboardIfNeeded()
+            }
+        }
+        .onChange(of: path.isEmpty && !isImporting && viewModel.errorMessage == nil ? sharedImportRequest : 0,
+                  initial: true) { _, request in
+            guard request != 0 else { return }
+            Task {
+                guard path.isEmpty else { return }
+                if let media = await viewModel.importSharedFile() { path.append(.inputDetail(media)) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
-            viewModel.refreshPasteboard()
+            viewModel.refreshPasteboardIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.removedNotification)) { _ in
-            viewModel.refreshPasteboard()
+            viewModel.refreshPasteboardIfNeeded()
         }
         .onReceive(pasteboardRefreshTimer) { _ in
             guard scenePhase == .active else { return }
             viewModel.refreshPasteboardIfNeeded()
         }
         .onAppear {
-            viewModel.refreshPasteboard()
+            viewModel.refreshPasteboardIfNeeded()
             historyStore.refreshForCurrentSettings()
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first else { return false }
+            guard !isImporting, let url = urls.first else { return false }
             Haptics.impact(.medium)
             Task { await importFile(url) }
             return true
@@ -133,9 +142,7 @@ struct HomeView: View {
             }
             Button("Download") {
                 Haptics.impact(.medium)
-                let text = linkURLText
-                linkURLText = ""
-                Task { await importFromRemoteLink(text) }
+                Task { await importFromRemoteLink(linkURLText) }
             }
         } message: {
             Text("The file must be a supported format and 150 MB or smaller. Use a direct link to the file when possible.")
@@ -203,7 +210,6 @@ struct HomeView: View {
 
                 Button {
                     Haptics.impact(.light)
-                    linkURLText = ""
                     isLinkImportPresented = true
                 } label: {
                     SourceRow(
@@ -225,8 +231,7 @@ struct HomeView: View {
                     SourceRow(
                         title: "Clipboard",
                         subtitle: pasteboardSubtitle,
-                        systemImage: "doc.on.clipboard.fill",
-                        thumbnail: viewModel.pasteboardPreviewThumbnail
+                        systemImage: "doc.on.clipboard.fill"
                     )
                 }
                 .disabled(viewModel.pasteboardImportLabel == nil || isImporting)
@@ -294,7 +299,7 @@ struct HomeView: View {
     @ViewBuilder
     private var importStatusView: some View {
         if let progress = previewImportProgress ?? viewModel.remoteDownloadProgress {
-            DownloadProgressPrompt(progress: progress)
+            DownloadProgressPrompt(progress: progress, onCancel: viewModel.cancelDownload)
         } else {
             HStack(spacing: 12) {
                 ProgressView()
@@ -371,23 +376,13 @@ struct HomeView: View {
     }
 
     private var pasteboardSubtitle: String {
-        guard let label = viewModel.pasteboardImportLabel else {
-            return "No supported media copied"
-        }
-
-        let format = viewModel.pasteboardImportFileExtension ?? label
-        var details = [format]
-        if let fileSizeBytes = viewModel.pasteboardFileSizeBytes {
-            details.append(ByteCountFormatter.string(fromByteCount: fileSizeBytes, countStyle: .file).lowercased())
-        }
-        if let duration = viewModel.pasteboardDuration {
-            details.append(MetadataFormatter.durationText(duration))
-        }
-        return details.joined(separator: " • ")
+        guard let label = viewModel.pasteboardImportLabel else { return "No supported media copied" }
+        return viewModel.isPasteboardAccessDenied ? "Tap to allow paste" : "\(label) · Tap to paste"
     }
 
     private struct DownloadProgressPrompt: View {
         let progress: RemoteDownloadProgress
+        let onCancel: () -> Void
 
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
@@ -414,10 +409,31 @@ struct HomeView: View {
                         progress.fractionCompleted.map { percentText(for: $0) } ?? byteText
                     )
 
-                Text(byteText)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textMuted)
-                    .monospacedDigit()
+                HStack(spacing: 12) {
+                    Text(byteText)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                        .monospacedDigit()
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        Haptics.impact(.light)
+                        onCancel()
+                    } label: {
+                        Text("Cancel")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.tint)
+                            .fixedSize()
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Theme.secondaryFill, in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel download")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -477,21 +493,10 @@ struct HomeView: View {
 
     private func importFromRemoteLink(_ raw: String) async {
         if let media = await viewModel.importFromRemoteLink(raw) {
+            // A failed link stays in the field, ready to correct.
+            linkURLText = ""
             path.append(.inputDetail(media))
         }
-    }
-
-    private static var allowedContentTypes: [UTType] {
-        [
-            .image,
-            .movie,
-            .audio,
-            UTType(filenameExtension: "webm") ?? .data,
-            UTType(filenameExtension: "mkv") ?? .data,
-            UTType(filenameExtension: "flac") ?? .data,
-            UTType(filenameExtension: "opus") ?? .data,
-            UTType(filenameExtension: "ogg") ?? .data
-        ]
     }
 }
 
@@ -577,7 +582,6 @@ private struct SourceRow: View {
     let title: String
     let subtitle: String
     let systemImage: String
-    var thumbnail: UIImage? = nil
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -592,14 +596,12 @@ private struct SourceRow: View {
                         disclosure
                     }
                     titleLabel
-                    thumbnailView
                 }
             } else {
                 HStack(spacing: 14) {
                     IconTile(systemImage: systemImage, isEnabled: isEnabled)
                     titleLabel
                     Spacer(minLength: 8)
-                    thumbnailView
                     disclosure
                 }
             }
@@ -631,18 +633,6 @@ private struct SourceRow: View {
             .foregroundStyle(Theme.textTertiary)
             .accessibilityHidden(true)
     }
-
-    @ViewBuilder
-    private var thumbnailView: some View {
-        if let thumbnail {
-            Image(uiImage: thumbnail)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 40, height: 40)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityHidden(true)
-        }
-    }
 }
 
 /// A square thumbnail with a caption, like an album in a shelf.
@@ -665,7 +655,7 @@ private struct RecentConversionCard: View {
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(entry.input.originalFilename)
+                Text(entry.outputFilename)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)

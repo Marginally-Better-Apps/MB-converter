@@ -2,6 +2,7 @@ import Foundation
 
 enum ImportError: LocalizedError {
     case noSupportedMediaInPasteboard
+    case pasteNotAllowed
     case unsupportedType
     case copyFailed(String)
     case fileTooLarge(limitBytes: Int64)
@@ -15,10 +16,12 @@ enum ImportError: LocalizedError {
         switch self {
         case .noSupportedMediaInPasteboard:
             "There is no supported media in the clipboard. Copy a file in Files or copy an image."
+        case .pasteNotAllowed:
+            "Pasting wasn't allowed. Tap Clipboard again and choose Allow Paste, or change Paste from Other Apps for MB Converter in Settings."
         case .unsupportedType:
             "This file type is not supported."
         case .copyFailed(let message):
-            "Import failed: \(message)"
+            message
         case .fileTooLarge(let limitBytes):
             "The file is larger than \(limitBytes / (1024 * 1024)) MB."
         case .invalidRemoteURL:

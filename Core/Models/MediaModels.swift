@@ -80,6 +80,9 @@ enum OutputFormat: String, CaseIterable, Identifiable, Hashable, Codable {
         }
     }
 
+    /// Video and GIF, which share frame rate, speed and cropping.
+    var isMoving: Bool { category == .video || category == .animatedImage }
+
     var isLossy: Bool {
         switch self {
         case .mp4_h264, .mp4_hevc, .mov, .webm, .gif,
@@ -228,8 +231,8 @@ extension OutputFormat {
 
         switch self {
         case .m4a:
-            // MPEG-4 audio container: safe stream copy for AAC/ALAC family.
-            return Self.aacCodecIDs.contains(codec) || Self.movAudioCodecIDs.contains(codec)
+            // The M4A muxer accepts AAC and ALAC, but not MOV's PCM tracks.
+            return Self.aacCodecIDs.contains(codec) || codec == "alac"
         case .aac:
             // ADTS is AAC elementary stream.
             return Self.aacCodecIDs.contains(codec)
@@ -274,6 +277,12 @@ struct LivePhotoAttachment: Hashable, Sendable {
     let movieURL: URL
 }
 
+/// The file the user chose, when `MediaFile` describes a trimmed working copy of it.
+struct OriginalFileInfo: Hashable, Codable, Sendable {
+    let sizeOnDisk: Int64
+    let containerFormat: String
+}
+
 struct MediaFile: Identifiable, Hashable {
     let id: UUID
     let url: URL
@@ -292,6 +301,8 @@ struct MediaFile: Identifiable, Hashable {
     let containerFormat: String     // file extension lowercased
     /// Set on Live Photo stills; the still stays the primary input.
     let livePhoto: LivePhotoAttachment?
+    /// Set after a trim. Encoding uses the working copy; people compare against their own file.
+    let original: OriginalFileInfo?
 
     init(
         id: UUID = UUID(),
@@ -308,7 +319,8 @@ struct MediaFile: Identifiable, Hashable {
         videoColor: VideoColorInfo? = nil,
         audioCodec: String? = nil,
         containerFormat: String,
-        livePhoto: LivePhotoAttachment? = nil
+        livePhoto: LivePhotoAttachment? = nil,
+        original: OriginalFileInfo? = nil
     ) {
         self.id = id
         self.url = url
@@ -325,6 +337,7 @@ struct MediaFile: Identifiable, Hashable {
         self.audioCodec = audioCodec
         self.containerFormat = containerFormat
         self.livePhoto = livePhoto
+        self.original = original
     }
 
     func attachingLivePhoto(movieURL: URL) -> MediaFile {
@@ -430,16 +443,15 @@ struct CropRegion: Hashable, Codable, Sendable {
         let maxWidth = Double(source.width)
         let maxHeight = Double(source.height)
         let minSize = min(minimumSize, maxWidth, maxHeight)
-        let nextWidth = min(max(width, minSize), maxWidth)
-        let nextHeight = min(max(height, minSize), maxHeight)
-        let nextX = min(max(0, x), maxWidth - nextWidth)
-        let nextY = min(max(0, y), maxHeight - nextHeight)
+        // Round before positioning, so a region at the far edge can't end one pixel outside.
+        let nextWidth = min(max(width, minSize), maxWidth).rounded()
+        let nextHeight = min(max(height, minSize), maxHeight).rounded()
 
         return CropRegion(
-            x: nextX.rounded(),
-            y: nextY.rounded(),
-            width: nextWidth.rounded(),
-            height: nextHeight.rounded()
+            x: max(0, min(x.rounded(), maxWidth - nextWidth)),
+            y: max(0, min(y.rounded(), maxHeight - nextHeight)),
+            width: nextWidth,
+            height: nextHeight
         )
     }
 
@@ -591,6 +603,27 @@ struct ConversionConfig: Hashable {
     var autoTargetLockPolicy: AutoTargetLockPolicy
     var prefersRemuxWhenPossible: Bool
     var metadata: MetadataExportPolicy
+
+    /// The editor and both encoders must agree before offering stream copy.
+    func canAttemptStreamCopy(from input: MediaFile) -> Bool {
+        guard prefersRemuxWhenPossible else { return false }
+        switch outputFormat.category {
+        case .audio:
+            return audioEdits.isIdentity && outputFormat.canRemuxStandaloneAudioCodec(
+                input.audioCodec, inputContainer: input.containerFormat
+            )
+        case .video:
+            return audioEdits.videoTrackIsIdentity
+                && videoSpeed == 1
+                && !(input.videoColor?.isHDR == true && outputFormat != .mp4_hevc)
+                && cropRegion == nil && mediaRotation == .none && !isMirrored
+                && targetDimensions == nil && targetFPS == nil
+                && outputFormat.canRemuxVideoCodec(input.videoCodec)
+                && outputFormat.canRemuxAudioCodec(input.audioCodec)
+        case .image, .animatedImage:
+            return false
+        }
+    }
 
     /// Use this effective mode for execution and progress, including configurations
     /// created before the bundled encoder capabilities changed.

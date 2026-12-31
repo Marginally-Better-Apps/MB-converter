@@ -1,6 +1,6 @@
 # MB Converter Privacy Policy
 
-**Last updated: September 14, 2026**
+**Last updated: December 28, 2026**
 
 This policy explains how MB Converter for iPhone and iPad handles information. “We” and “us” refer to the maintainers of MB Converter.
 
@@ -12,9 +12,10 @@ Network downloads, sharing, Apple services, and information you send us for supp
 
 ## Media and permissions
 
-The app processes photos, videos, audio, and associated metadata that you choose to import from Photos, Files, a direct link, or the clipboard. It uses that information to preview, inspect, edit, convert, and export your files.
+The app processes photos, videos, audio, and associated metadata that you choose to import from Photos, Files, a direct link, the clipboard, or another app's share sheet. It uses that information to preview, inspect, edit, convert, and export your files.
 
 - **Photos and Files:** the app uses system pickers to access the items you select and makes local working copies. It does not scan your entire photo library. An item stored with iCloud or another file provider may need to be downloaded by that provider.
+- **Share sheet:** when you share a file to MB Converter from another app, a copy waits in storage that only MB Converter can use until the app opens it.
 - **Clipboard:** the app checks whether supported media types are available to enable its import control. It reads the media content when you choose to import it. Copying a result or diagnostic report places that content on the system clipboard, where it can be pasted into other apps and may be available on your other devices through Apple's Universal Clipboard.
 - **Saving and sharing:** when you choose a save or share action, the selected destination receives the exported file. Photos access may be requested when saving to your photo library. Other apps and storage providers handle those files under their own privacy policies.
 

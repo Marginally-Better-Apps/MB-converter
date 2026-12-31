@@ -146,7 +146,8 @@ final class ConversionHistoryStore {
                 createdAt: sessionEntry.createdAt,
                 input: sessionEntry.input,
                 config: sessionEntry.config,
-                result: result
+                result: result,
+                outputBaseName: sessionEntry.outputBaseName
             )
             staged.append((promotedEntry, sessionURL))
         }
@@ -244,6 +245,22 @@ final class ConversionHistoryStore {
 
     func entry(withId id: UUID) -> ConversionHistoryEntry? {
         entries.first { $0.id == id }
+    }
+
+    func outputBaseName(forResult resultID: UUID) -> String? {
+        entries.first { $0.result.id == resultID }?.outputBaseName
+    }
+
+    /// Keeps a name chosen on the result screen, so History shows and shares the same one.
+    func rename(resultID: UUID, to baseName: String) {
+        if let index = sessionEntries.firstIndex(where: { $0.result.id == resultID }) {
+            sessionEntries[index].outputBaseName = baseName
+        }
+        if let index = persistedEntries.firstIndex(where: { $0.result.id == resultID }) {
+            persistedEntries[index].outputBaseName = baseName
+            persistIndex()
+        }
+        refreshForCurrentSettings()
     }
 
     func removeEntry(id: UUID) {
@@ -367,6 +384,14 @@ struct ConversionHistoryEntry: Identifiable, Hashable {
     let input: MediaFile
     let config: ConversionConfig
     let result: ConversionResult
+    /// The name given with Rename, without an extension. Nil keeps the source file's name.
+    var outputBaseName: String? = nil
+
+    /// The converted file's name, matching the one on the result screen and in the share sheet.
+    var outputFilename: String {
+        let base = outputBaseName ?? (input.originalFilename as NSString).deletingPathExtension
+        return "\(base).\(result.outputFormat.fileExtension)"
+    }
 }
 
 // MARK: - Codable on-disk
@@ -382,6 +407,7 @@ private struct PersistedEntry: Codable {
     var input: PersistedMediaFile
     var config: PersistedConversionConfig
     var result: PersistedConversionResult
+    var outputBaseName: String?
 }
 
 private struct PersistedMediaFile: Codable, Hashable {
@@ -399,6 +425,8 @@ private struct PersistedMediaFile: Codable, Hashable {
     var videoCodec: String?
     var audioCodec: String?
     var containerFormat: String
+    /// Missing from entries saved before trims kept the original file's details.
+    var original: OriginalFileInfo?
 }
 
 private struct PersistedConversionConfig: Codable, Hashable {
@@ -445,6 +473,7 @@ private extension PersistedEntry {
         self.input = PersistedMediaFile(file: entry.input)
         self.config = PersistedConversionConfig(config: entry.config)
         self.result = PersistedConversionResult(result: entry.result)
+        self.outputBaseName = entry.outputBaseName
     }
 
     func toEntry(storedFileURL: URL) -> ConversionHistoryEntry {
@@ -456,7 +485,8 @@ private extension PersistedEntry {
             createdAt: createdAt,
             input: input,
             config: config,
-            result: result
+            result: result,
+            outputBaseName: outputBaseName
         )
     }
 }
@@ -482,6 +512,7 @@ private extension PersistedMediaFile {
         self.videoCodec = file.videoCodec
         self.audioCodec = file.audioCodec
         self.containerFormat = file.containerFormat
+        self.original = file.original
     }
 
     func toMediaFile() -> MediaFile {
@@ -505,7 +536,8 @@ private extension PersistedMediaFile {
             audioBitrate: audioBitrate,
             videoCodec: videoCodec,
             audioCodec: audioCodec,
-            containerFormat: containerFormat
+            containerFormat: containerFormat,
+            original: original
         )
     }
 }

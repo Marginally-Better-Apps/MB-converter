@@ -14,7 +14,7 @@ enum LivePhotoViewModelTests {
         let still = try await MediaInspector.inspect(url: stillURL).attachingLivePhoto(movieURL: movieURL)
         let model = OutputConfigViewModel(input: still)
         try require(model.isLivePhoto && model.livePhotoMovie == nil, "The movie is inspected after import")
-        try require(!model.formats.contains { $0.category == .video }, "Video needs a readable movie")
+        try require(!model.formats.contains(where: \.isMoving), "Video needs a readable movie")
 
         // A movie with half the still's resolution, like a Live Photo.
         let size = still.dimensions!
@@ -23,7 +23,7 @@ enum LivePhotoViewModelTests {
             dimensions: CGSize(width: size.width / 2, height: size.height / 2), duration: 3, fps: 30,
             bitrate: 2_000_000, audioBitrate: 64_000, videoCodec: "hvc1", audioCodec: "aac", containerFormat: "mov"
         ), originalKeyPhotoTime: 1.5)
-        try require(model.formats.filter { $0.category == .video } == FormatMatrix.livePhotoVideoOutputs,
+        try require(model.formats.filter(\.isMoving) == FormatMatrix.livePhotoVideoOutputs,
                     "Encodable video formats follow the still formats")
         await model.loadDiscoveredMetadataIfNeeded()
         let stillRows = model.metadataFieldRows

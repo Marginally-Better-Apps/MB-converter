@@ -10,8 +10,10 @@ struct ResultView: View {
     @State private var viewModel: ResultViewModel
     @State private var isRenamePromptPresented = false
     @State private var renameDraft = ""
-    @State private var shareItem: ShareSheetItem?
+    @State private var shareItem: ExportItem?
+    @State private var filesItem: ExportItem?
     @State private var isFinishing = false
+    @State private var finishedImports: Set<URL> = []
     @State private var hasAppeared = false
     @State private var previewWidth: CGFloat = 0
     private let fromHistory: Bool
@@ -28,7 +30,10 @@ struct ResultView: View {
         self._path = path
         self.fromHistory = fromHistory
         self.onConvertAnother = onConvertAnother
-        self._viewModel = State(initialValue: ResultViewModel(input: input, config: config, result: result))
+        self._viewModel = State(initialValue: ResultViewModel(
+            input: input, config: config, result: result,
+            baseName: ConversionHistoryStore.shared.outputBaseName(forResult: result.id)
+        ))
     }
 
     var body: some View {
@@ -46,8 +51,8 @@ struct ResultView: View {
                         }
                     }
                 } else {
-                    previewCard
                     sizeCard
+                    previewCard
                     fileCard
                 }
             }
@@ -60,7 +65,7 @@ struct ResultView: View {
         .scrollBounceBehavior(.basedOnSize)
         .background { AmbientBackground() }
         .overlay {
-            if viewModel.isCopyingToPasteboard {
+            if viewModel.isBusy {
                 ZStack {
                     Color.black.opacity(0.18)
                         .ignoresSafeArea()
@@ -69,14 +74,14 @@ struct ResultView: View {
                         ProgressView()
                             .controlSize(.large)
                             .tint(Theme.tint)
-                        Text("Copying…")
+                        Text(viewModel.isSavingToPhotos ? "Saving…" : "Copying…")
                             .font(.headline)
                             .foregroundStyle(Theme.text)
                     }
                     .frame(width: 150, height: 130)
                     .glassSurface(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Copying converted file")
+                    .accessibilityLabel(viewModel.isSavingToPhotos ? "Saving converted file" : "Copying converted file")
                 }
                 .transition(.opacity)
             }
@@ -85,11 +90,11 @@ struct ResultView: View {
             actionBar
         }
         .onDisappear {
-            guard isFinishing else { return }
+            guard isFinishing, !fromHistory else { return }
             // Keep the preview's files available while Done animates this
-            // screen away. Ordinary back navigation keeps the cached result.
-            TempStorage.cleanAll()
-            ImportStorage.cleanAll()
+            // screen away. Another import may already be underway.
+            for url in finishedImports { ImportStorage.remove(url) }
+            try? FileManager.default.removeItem(at: viewModel.result.url)
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -101,7 +106,7 @@ struct ResultView: View {
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(Theme.tint)
                 }
-                .disabled(isFinishing || viewModel.isCopyingToPasteboard)
+                .disabled(isFinishing || viewModel.isBusy)
                 .accessibilityLabel(fromHistory ? "Back to History" : "Back to conversion settings")
             }
 
@@ -110,7 +115,7 @@ struct ResultView: View {
                     Text("Done")
                         .fontWeight(.semibold)
                 }
-                .disabled(isFinishing || viewModel.isCopyingToPasteboard)
+                .disabled(isFinishing || viewModel.isBusy)
                 .accessibilityLabel("Done")
             }
         }
@@ -139,12 +144,11 @@ struct ResultView: View {
         } message: {
             Text(viewModel.errorMessage ?? "Please try again.")
         }
-        .alert("Copied to Clipboard", isPresented: $viewModel.didCopyToPasteboard) {
-            Button("OK", role: .cancel) {
-                Haptics.impact(.light)
-            }
-        } message: {
-            Text("File copied to clipboard.")
+        .onChange(of: viewModel.didCopyToPasteboard) { _, didCopy in
+            if didCopy { AccessibilityNotification.Announcement("Copied to clipboard").post() }
+        }
+        .onChange(of: viewModel.savedDestination) { _, destination in
+            if let destination { AccessibilityNotification.Announcement(destination.confirmation).post() }
         }
         .alert("Rename File", isPresented: $isRenamePromptPresented) {
             TextField("Filename", text: $renameDraft)
@@ -156,26 +160,35 @@ struct ResultView: View {
             Button("Apply") {
                 Haptics.impact(.light)
                 viewModel.applyFilenameEdit(renameDraft)
+                ConversionHistoryStore.shared.rename(resultID: viewModel.result.id, to: viewModel.editableBaseName)
             }
         }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.url])
         }
+        .sheet(item: $filesItem) { item in
+            FilesExporter(url: item.url) { viewModel.confirmSave(to: .files) }
+                .ignoresSafeArea()
+        }
     }
 
     private var successHeader: some View {
-        VStack(spacing: 10) {
+        let largeText = dynamicTypeSize.isAccessibilitySize
+        let layout = largeText
+            ? AnyLayout(HStackLayout(spacing: 10))
+            : AnyLayout(VStackLayout(spacing: 10))
+        return layout {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 56, weight: .semibold))
+                .font(.system(size: largeText ? 36 : 56, weight: .semibold))
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(.white, fromHistory ? Theme.tint : Theme.success)
                 .symbolEffect(.bounce, value: hasAppeared)
                 .accessibilityHidden(true)
 
             Text(fromHistory ? "Saved Conversion" : "Conversion Complete")
-                .font(.title2.bold())
+                .font(largeText ? .headline : .title2.bold())
                 .foregroundStyle(Theme.text)
-                .multilineTextAlignment(.center)
+                .multilineTextAlignment(largeText ? .leading : .center)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 4)
@@ -209,17 +222,23 @@ struct ResultView: View {
         let comparison = viewModel.sizeComparison
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
-                CardHeader(title: "File Size")
-                Spacer(minLength: 8)
-                changeBadge(comparison)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) {
+                    CardHeader(title: "File Size")
+                    Spacer(minLength: 8)
+                    changeBadge(comparison)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    CardHeader(title: "File Size")
+                    changeBadge(comparison)
+                }
             }
 
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 12) {
-                        sizeColumn("Before", value: comparison.before)
-                        sizeColumn("After", value: comparison.after)
+                        accessibleSizeRow("Before", value: comparison.before)
+                        accessibleSizeRow("After", value: comparison.after)
                     }
                 } else {
                     HStack(alignment: .center, spacing: 12) {
@@ -232,9 +251,27 @@ struct ResultView: View {
                     }
                 }
             }
+
+            if let note = viewModel.missedTargetNote {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .surfaceCard(padding: 18)
         .accessibilityElement(children: .combine)
+    }
+
+    private func accessibleSizeRow(_ title: String, value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.footnote).foregroundStyle(Theme.textMuted)
+                Spacer(minLength: 0)
+                Text(value).font(.headline).monospacedDigit().foregroundStyle(Theme.text)
+            }
+            sizeColumn(title, value: value)
+        }
     }
 
     private func changeBadge(_ comparison: ResultSizeComparison) -> some View {
@@ -281,18 +318,22 @@ struct ResultView: View {
     }
 
     private var fileCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
+        // Beside the button, large text leaves the name too narrow to read.
+        let headerLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+
+        return VStack(alignment: .leading, spacing: 0) {
+            headerLayout {
                 VStack(alignment: .leading, spacing: 2) {
                     CardHeader(title: "Output")
                     Text(viewModel.exportFilename)
                         .font(.headline)
                         .foregroundStyle(Theme.text)
-                        .lineLimit(2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .truncationMode(.middle)
                 }
-
-                Spacer(minLength: 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Button {
                     Haptics.impact(.light)
@@ -321,16 +362,22 @@ struct ResultView: View {
 
     private var outputDetails: some View {
         let rows = MetadataFormatter.summaryRows(for: viewModel.result)
+        let isLargeText = dynamicTypeSize.isAccessibilitySize
+        let rowLayout = isLargeText
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
 
         return VStack(spacing: 0) {
             ForEach(rows) { row in
                 Divider()
-                LabeledContent(row.label) {
+                rowLayout {
+                    Text(row.label)
                     Text(row.value)
                         .font(.body.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(Theme.text)
-                        .multilineTextAlignment(.trailing)
+                        .multilineTextAlignment(isLargeText ? .leading : .trailing)
+                        .frame(maxWidth: .infinity, alignment: isLargeText ? .leading : .trailing)
                 }
                 .font(.body)
                 .foregroundStyle(Theme.textMuted)
@@ -341,29 +388,87 @@ struct ResultView: View {
     }
 
     private var actionBar: some View {
-        GlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    shareResult()
-                } label: {
-                    PrimaryActionLabel(title: "Share", systemImage: "square.and.arrow.up")
-                }
-                .glassButtonStyle(prominent: true)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
-                .tint(Theme.tint)
-                .accessibilityLabel("Share converted file")
-
-                if viewModel.canCopyToPasteboard {
-                    copyAction
-                }
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return GlassGroup(spacing: 10) {
+            layout {
+                saveAction
+                secondaryActions
             }
         }
-        .disabled(isFinishing || viewModel.isCopyingToPasteboard)
+        .disabled(isFinishing || viewModel.isBusy)
         .frame(maxWidth: 560)
         .padding(.horizontal, 20)
         .padding(.top, 8)
         .padding(.bottom, 6)
+    }
+
+    private var secondaryActions: some View {
+        HStack(spacing: 10) {
+            Button {
+                shareResult()
+            } label: {
+                secondaryActionLabel("Share", systemImage: "square.and.arrow.up")
+            }
+            .glassButtonStyle()
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .tint(Theme.tint)
+            .accessibilityLabel("Share converted file")
+
+            if viewModel.canCopyToPasteboard {
+                copyAction
+            }
+        }
+    }
+
+    /// Photos and videos offer both places; audio and WebM can only go to Files.
+    private var saveAction: some View {
+        Group {
+            if viewModel.canSaveToPhotos {
+                Menu {
+                    Button {
+                        Haptics.impact(.light)
+                        Task { await viewModel.saveToPhotos() }
+                    } label: {
+                        Label("Save to Photos", systemImage: "photo.on.rectangle")
+                    }
+                    Button(action: saveToFiles) {
+                        Label("Save to Files", systemImage: "folder")
+                    }
+                } label: {
+                    saveLabel("Save")
+                }
+            } else {
+                Button(action: saveToFiles) {
+                    saveLabel(dynamicTypeSize.isAccessibilitySize ? "Save" : "Save to Files")
+                }
+                .accessibilityLabel(viewModel.savedDestination == nil ? "Save to Files" : "Saved")
+            }
+        }
+        .glassButtonStyle(prominent: true)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .tint(Theme.tint)
+    }
+
+    private func saveLabel(_ title: String) -> some View {
+        PrimaryActionLabel(
+            title: viewModel.savedDestination == nil ? title : "Saved",
+            systemImage: viewModel.savedDestination == nil ? "square.and.arrow.down" : "checkmark"
+        )
+        .contentTransition(.symbolEffect(.replace))
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+    }
+
+    private func secondaryActionLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .contentTransition(.symbolEffect(.replace))
+            .font(.headline)
+            .labelStyle(.iconOnly)
+            .frame(minWidth: 30, minHeight: 30)
     }
 
     private var copyAction: some View {
@@ -373,21 +478,14 @@ struct ResultView: View {
                 await viewModel.copyToPasteboard()
             }
         } label: {
-            Label("Copy", systemImage: "doc.on.doc")
-                .font(.headline)
-                .labelStyle(copyLabelStyle)
-                .frame(minWidth: 30, minHeight: 30)
+            secondaryActionLabel(viewModel.didCopyToPasteboard ? "Copied" : "Copy",
+                                 systemImage: viewModel.didCopyToPasteboard ? "checkmark" : "doc.on.doc")
         }
         .glassButtonStyle()
         .buttonBorderShape(.capsule)
         .controlSize(.large)
         .tint(Theme.tint)
         .accessibilityLabel("Copy file to clipboard")
-        .disabled(viewModel.isCopyingToPasteboard)
-    }
-
-    private var copyLabelStyle: AnyLabelStyle {
-        dynamicTypeSize.isAccessibilitySize ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon)
     }
 
     /// Fits the output's shape so wide media doesn't sit in a tall letterbox.
@@ -405,7 +503,7 @@ struct ResultView: View {
     }
 
     private func goBack() {
-        guard !isFinishing, !viewModel.isCopyingToPasteboard,
+        guard !isFinishing, !viewModel.isBusy,
               let last = path.last,
               case .result(_, _, let result, _) = last,
               result.id == viewModel.result.id else { return }
@@ -417,6 +515,14 @@ struct ResultView: View {
 
     private func finish() {
         guard !isFinishing else { return }
+        if !fromHistory {
+            // The result can use a trimmed copy or a Live Photo component.
+            finishedImports.insert(viewModel.input.url)
+            for case .inputDetail(let original) in path {
+                finishedImports.insert(original.url)
+                if let movie = original.livePhoto?.movieURL { finishedImports.insert(movie) }
+            }
+        }
         isFinishing = true
         Haptics.impact(.medium)
         withAnimation {
@@ -430,14 +536,23 @@ struct ResultView: View {
 
     private func shareResult() {
         Haptics.impact(.light)
+        shareItem = stageExport(purpose: "sharing")
+    }
+
+    private func saveToFiles() {
+        Haptics.impact(.light)
+        filesItem = stageExport(purpose: "saving")
+    }
+
+    /// A copy under the name the user chose, for the system sheets to read.
+    private func stageExport(purpose: String) -> ExportItem? {
         do {
-            let url = try viewModel.prepareShareFileURL()
-            shareItem = ShareSheetItem(url: url)
+            return ExportItem(url: try viewModel.prepareShareFileURL())
         } catch {
-            viewModel.errorMessage = "Couldn't prepare the file for sharing."
+            viewModel.errorMessage = "Couldn't prepare the file for \(purpose)."
             DiagnosticsLog.shared.record(
                 error: error,
-                context: "Stage converted file for sharing",
+                context: "Stage converted file for \(purpose)",
                 metadata: [
                     "Export filename": viewModel.exportFilename,
                     "Output format": viewModel.result.outputFormat.displayName,
@@ -445,25 +560,13 @@ struct ResultView: View {
                 ]
             )
             Haptics.error()
+            return nil
         }
     }
 
 }
 
-/// Type-erases the copy button's label style so it can adapt to Dynamic Type.
-private struct AnyLabelStyle: LabelStyle {
-    private let makeBodyClosure: (Configuration) -> AnyView
-
-    init<S: LabelStyle>(_ style: S) {
-        makeBodyClosure = { AnyView(style.makeBody(configuration: $0)) }
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        makeBodyClosure(configuration)
-    }
-}
-
-private struct ShareSheetItem: Identifiable {
+private struct ExportItem: Identifiable {
     let id = UUID()
     let url: URL
 }
@@ -477,6 +580,33 @@ private struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+/// The system "Save to Files" browser.
+private struct FilesExporter: UIViewControllerRepresentable {
+    let url: URL
+    let onSave: () -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSave: onSave) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onSave: () -> Void
+
+        init(onSave: @escaping () -> Void) { self.onSave = onSave }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onSave()
+        }
+    }
 }
 #endif
 

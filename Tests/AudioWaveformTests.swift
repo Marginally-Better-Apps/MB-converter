@@ -1,4 +1,3 @@
-import CoreGraphics
 import Darwin
 import Foundation
 
@@ -72,16 +71,8 @@ struct AudioWaveformTests {
             return cancellationChecks >= 4
         })
         require(cancelled == nil && cancellationChecks >= 4, "Cancellation must be observed between sample reads")
-        require(AudioWaveformThumbnail.image(from: rising, maxPixelSize: 144, isCancelled: { true }) == nil, "Cancelled previews must not render")
 
-        for dimension in [56, 144] {
-            let image = AudioWaveformThumbnail.image(from: rising, maxPixelSize: dimension)
-            require(image != nil && image!.width > 0 && image!.height > 0, "Valid audio must render a thumbnail")
-            require(image!.width <= dimension && image!.height <= dimension, "Thumbnail must respect the pixel budget")
-        }
-        require(AudioWaveformThumbnail.image(from: silence, maxPixelSize: 144) != nil, "Silent audio must still have a preview")
-
-        print("Audio waveform: amplitude, silence, stereo phase, tiny/empty/corrupt input, cancellation, and image bounds passed.")
+        print("Audio waveform: amplitude, silence, stereo phase, tiny/empty/corrupt input, and cancellation passed.")
     }
 
     private static func writeWave(
@@ -116,8 +107,6 @@ struct AudioWaveformTests {
         let start = ProcessInfo.processInfo.systemUptime
         let samples = AudioWaveformThumbnail.samples(from: url)
         let sampled = ProcessInfo.processInfo.systemUptime
-        let image = AudioWaveformThumbnail.image(from: url, maxPixelSize: 144)
-        let rendered = ProcessInfo.processInfo.systemUptime
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         let fileSize = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -125,9 +114,7 @@ struct AudioWaveformTests {
             "fixture": url.lastPathComponent,
             "file_bytes": fileSize,
             "sample_ms": (sampled - start) * 1_000,
-            "image_ms_including_sampling": (rendered - sampled) * 1_000,
             "bars": samples?.count ?? 0,
-            "rendered": image != nil,
             "peak_rss_bytes": usage.ru_maxrss
         ]
         let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])

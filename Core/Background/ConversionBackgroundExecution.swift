@@ -7,7 +7,7 @@ enum ConversionBackgroundMode: Equatable {
         switch self {
         case .preparing: "Preparing background processing…"
         case .extended: "Conversion can continue in the background."
-        case .limited: "Background time is limited. Return to the app to keep converting."
+        case .limited: "Keep the app open. Longer conversions may stop in the background."
         case .foregroundOnly: "Keep the app open to finish this conversion."
         }
     }
@@ -76,6 +76,10 @@ final class ConversionBackgroundController: ConversionBackgroundExecuting {
     private var lastPublishedAt: Date?
     private var warningID: String?
     private var warningDate: Date?
+    private var startedAt: Date?
+    private var hasRequestedPermission = false
+    /// Most conversions finish before this, so the notification prompt never covers them.
+    private let permissionDelay: TimeInterval = 5
 
     init(platform: ConversionBackgroundPlatform, notifications: ConversionWarningNotifying,
          now: @escaping () -> Date = Date.init) {
@@ -97,6 +101,8 @@ final class ConversionBackgroundController: ConversionBackgroundExecuting {
         stage = subtitle
         lastPublishedStage = nil
         lastPublishedAt = nil
+        startedAt = now()
+        hasRequestedPermission = false
         let submitted = platform.requestContinued(
             id: id, title: title, subtitle: subtitle,
             launched: { [weak self] task in
@@ -120,7 +126,6 @@ final class ConversionBackgroundController: ConversionBackgroundExecuting {
         platform.cancelRequest(id: id)
         endLimited = platform.beginLimited { [weak self] in self?.expire(id: id) }
         mode = endLimited == nil ? .foregroundOnly : .limited
-        if mode == .limited { notifications.requestPermission() }
         deliverReady()
         if backgrounded {
             if mode == .foregroundOnly { expire(id: id) }
@@ -154,7 +159,16 @@ final class ConversionBackgroundController: ConversionBackgroundExecuting {
         if lastPublishedAt.map({ now().timeIntervalSince($0) >= 1 }) ?? true {
             publishProgress()
         }
+        requestPermissionIfNeeded()
         updateWarning()
+    }
+
+    /// Only limited background time can run out, so only it needs permission to warn.
+    private func requestPermissionIfNeeded() {
+        guard mode == .limited, !backgrounded, !hasRequestedPermission, let startedAt,
+              now().timeIntervalSince(startedAt) >= permissionDelay else { return }
+        hasRequestedPermission = true
+        notifications.requestPermission()
     }
 
     func recordProcessedUnits(_ units: Int64) {

@@ -48,107 +48,45 @@ final class AnimatedImageConverter: Converter {
             throw ConversionError.invalidInput("GIF duration is unavailable.")
         }
 
-        let outputURL = TempStorage.url(for: config.outputFormat)
-        let passLog = TempStorage.url(extension: "log")
-        let targetBytes = config.targetSizeBytes ?? input.sizeOnDisk
-        var commandConfig = config
-        let videoKbps: Int
-        if config.operationMode == .autoTarget {
-            let plan = AutoTargetPlanner.videoPlan(
-                input: input,
-                config: config,
-                includesAudio: false
-            )
-            commandConfig.targetDimensions = plan.targetDimensions
-            commandConfig.targetFPS = plan.targetFPS
-            videoKbps = plan.videoBitrateKbps
-        } else {
-            let sourceVideoBitrateBps = BitrateCalculator.sourceVideoBitrateBps(
-                totalBitrateBps: input.bitrate,
-                audioBitrateBps: input.audioBitrate
-            )
-            let minimumVideoBitrate = BitrateCalculator.minimumVideoBitrateKbps(
-                dimensions: config.targetDimensions ?? input.dimensions,
-                fps: config.targetFPS ?? input.fps,
-                outputFormat: config.outputFormat,
-                sourceVideoBitrateBps: sourceVideoBitrateBps
-            )
-            videoKbps = BitrateCalculator.videoBitrateKbps(
-                targetBytes: targetBytes,
-                durationSec: duration,
-                audioBitrateKbps: 0,
-                minimumVideoBitrateKbps: minimumVideoBitrate
-            )
-        }
         let hevcTag = config.outputFormat.ffmpegHEVCContainerTagArg
-        let pixelFormat = config.outputFormat == .webm ? "" : " -pix_fmt yuv420p"
-        let filters = Self.videoFilters(config: commandConfig)
-        let fps = Self.fpsArgument(input: input, config: commandConfig)
         let inputPath = FFmpegCommandRunner.quoted(input.url.path)
-        let outputPath = FFmpegCommandRunner.quoted(outputURL.path)
-        let logPath = FFmpegCommandRunner.quoted(passLog.path)
         let outputMuxer = config.outputFormat.ffmpegOutputMuxerArg
-        let pass1Discard = TempStorage.url(extension: config.outputFormat.fileExtension)
-        let pass1DiscardPath = FFmpegCommandRunner.quoted(pass1Discard.path)
+        let metadata = FFmpegMetadataOptions.outputFlags(config.metadata)
+        let onLog: (@Sendable (String) -> Void)? = encodingStats.map { encodingStats in
+            { @Sendable line in
+                if let stats = FFmpegLogStatsParser.parseProgressLine(line) { encodingStats(stats) }
+            }
+        }
 
-        let pass2Meta = FFmpegMetadataOptions.outputFlags(config.metadata)
-        let pass1 = "-y -i \(inputPath)\(filters)\(fps) -c:v \(codec)\(hevcTag) -b:v \(videoKbps)k -pass 1 -passlogfile \(logPath)\(pixelFormat) -an\(config.outputFormat.ffmpegFirstPassMuxerArg) \(pass1DiscardPath)"
-        let pass2 = "-y -i \(inputPath)\(filters)\(fps) -c:v \(codec)\(hevcTag) -b:v \(videoKbps)k -pass 2 -passlogfile \(logPath)\(pixelFormat) -an\(outputMuxer)\(pass2Meta) \(outputPath)"
-        let singlePass = "-y -i \(inputPath)\(filters)\(fps) -c:v \(codec)\(hevcTag) -b:v \(videoKbps)k\(pixelFormat) -an\(outputMuxer)\(pass2Meta) \(outputPath)"
-        let onLog: (@Sendable (String) -> Void)? = {
-            guard let encodingStats else { return nil }
-            return { @Sendable line in
-                if let stats = FFmpegLogStatsParser.parseProgressLine(line) {
-                    encodingStats(stats)
+        let encoded = try await VideoSizeFitter.encode(
+            target: config.targetSizeBytes, duration: duration,
+            plan: { budget, retry in
+                Self.encodePlan(input: input, config: config, budget: budget ?? input.sizeOnDisk,
+                                retry: retry, duration: duration)
+            },
+            onRetry: { encodingStats?(FFmpegEncodingDisplayStats(refittingBytes: $0)) },
+            encode: { plan in
+                let outputURL = TempStorage.url(for: config.outputFormat)
+                var commandConfig = config
+                commandConfig.targetDimensions = plan.targetDimensions
+                commandConfig.targetFPS = plan.targetFPS
+                let command = "-y -i \(inputPath)\(Self.videoFilters(config: commandConfig))\(Self.fpsArgument(input: input, config: commandConfig)) -c:v \(codec)\(hevcTag) -b:v \(plan.videoBitrateKbps)k -pix_fmt yuv420p -an\(outputMuxer)\(metadata) \(FFmpegCommandRunner.quoted(outputURL.path))"
+                do {
+                    progress(0)
+                    try await runner.run(command, duration: duration, progress: progress,
+                                         onLogLine: onLog, onEncodingStats: encodingStats)
+                    progress(1)
+                    return outputURL
+                } catch {
+                    try? FileManager.default.removeItem(at: outputURL)
+                    throw error
                 }
             }
-        }()
-
+        )
         do {
-            progress(0)
-            if !config.usesTwoPassVideoEncoding {
-                try await runner.run(
-                    singlePass,
-                    duration: duration,
-                    progress: progress,
-                    onLogLine: onLog,
-                    onEncodingStats: encodingStats
-                )
-                progress(1)
-                let media = try await MediaInspector.inspect(url: outputURL)
-                return ConversionResult(
-                    url: outputURL,
-                    outputFormat: config.outputFormat,
-                    sizeOnDisk: media.sizeOnDisk,
-                    dimensions: media.dimensions,
-                    duration: media.duration,
-                    fps: media.fps,
-                    bitrate: media.bitrate,
-                    videoCodec: media.videoCodec,
-                    audioCodec: media.audioCodec
-                )
-            }
-
-            try await runner.run(
-                pass1,
-                duration: duration,
-                progress: { progress($0 * 0.45) },
-                onLogLine: onLog,
-                onEncodingStats: encodingStats
-            )
-            try? FileManager.default.removeItem(at: pass1Discard)
-            try await runner.run(
-                pass2,
-                duration: duration,
-                progress: { progress(0.45 + $0 * 0.55) },
-                onLogLine: onLog,
-                onEncodingStats: encodingStats
-            )
-            progress(1)
-            cleanupPassLogs(passLog)
-            let media = try await MediaInspector.inspect(url: outputURL)
+            let media = try await MediaInspector.inspect(url: encoded.url)
             return ConversionResult(
-                url: outputURL,
+                url: encoded.url,
                 outputFormat: config.outputFormat,
                 sizeOnDisk: media.sizeOnDisk,
                 dimensions: media.dimensions,
@@ -159,11 +97,40 @@ final class AnimatedImageConverter: Converter {
                 audioCodec: media.audioCodec
             )
         } catch {
-            try? FileManager.default.removeItem(at: pass1Discard)
-            try? FileManager.default.removeItem(at: outputURL)
-            cleanupPassLogs(passLog)
+            try? FileManager.default.removeItem(at: encoded.url)
             throw error
         }
+    }
+
+    private static func encodePlan(
+        input: MediaFile, config: ConversionConfig, budget: Int64, retry: VideoSizeFitter.Retry?, duration: Double
+    ) -> VideoEncodePlan {
+        var plan = VideoEncodePlan(targetDimensions: config.targetDimensions, targetFPS: config.targetFPS,
+                                   audioBitrateKbps: 0, videoBitrateKbps: 0)
+        var minimum = VideoSizeFitter.minimumVideoBitrateKbps
+        if config.operationMode == .autoTarget {
+            var budgetConfig = config
+            budgetConfig.targetSizeBytes = budget
+            let automatic = if let retry, retry.encoderAtLimit {
+                AutoTargetPlanner.smallerVideoPlan(than: retry.previous, input: input, config: budgetConfig, includesAudio: false)
+            } else {
+                AutoTargetPlanner.videoPlan(input: input, config: budgetConfig, includesAudio: false)
+            }
+            plan.targetDimensions = automatic.targetDimensions
+            plan.targetFPS = automatic.targetFPS
+            if retry == nil { minimum = automatic.videoBitrateKbps }
+        } else if retry == nil {
+            minimum = BitrateCalculator.minimumVideoBitrateKbps(
+                dimensions: config.targetDimensions ?? input.dimensions,
+                fps: config.targetFPS ?? input.fps,
+                outputFormat: config.outputFormat,
+                sourceVideoBitrateBps: input.bitrate
+            )
+        }
+        plan.videoBitrateKbps = BitrateCalculator.videoBitrateKbps(
+            targetBytes: budget, durationSec: duration, audioBitrateKbps: 0, minimumVideoBitrateKbps: minimum
+        )
+        return plan
     }
 
     private func extractFirstFrame(
@@ -205,12 +172,6 @@ final class AnimatedImageConverter: Converter {
         } catch {
             try? FileManager.default.removeItem(at: intermediate)
             throw error
-        }
-    }
-
-    private func cleanupPassLogs(_ url: URL) {
-        for path in [url.path, "\(url.path)-0.log", "\(url.path)-0.log.mbtree"] {
-            try? FileManager.default.removeItem(atPath: path)
         }
     }
 

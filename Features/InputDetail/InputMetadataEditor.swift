@@ -22,7 +22,9 @@ struct InputMetadataEditor: View {
                 Toggle("Remove All Metadata", isOn: $viewModel.removeAllMetadata)
                     .tint(Theme.tint)
             } footer: {
-                Text("Choose which source details are included in the converted file.")
+                Text(viewModel.removeAllMetadata
+                    ? "The converted file won’t include any source details. This stays on for future conversions."
+                    : "Choose which source details are included in the converted file.")
             }
 
             if viewModel.isLoadingDiscoveredMetadata {
@@ -34,7 +36,11 @@ struct InputMetadataEditor: View {
                     }
                 }
             } else {
-                Section("Groups") {
+                Section(viewModel.metadataFieldRows.isEmpty ? "" : "Groups") {
+                    if viewModel.metadataFieldRows.isEmpty {
+                        Text("No metadata found in this file.")
+                            .foregroundStyle(Theme.textMuted)
+                    }
                     ForEach(groupedRows) { group in
                         // The default list button style gives the Settings-style row highlight.
                         Button {
@@ -101,6 +107,7 @@ struct InputMetadataEditor: View {
 
     private func groupSummary(_ group: MetadataFieldGroup) -> String {
         guard !group.indices.isEmpty else { return "No fields" }
+        guard !viewModel.removeAllMetadata else { return "Removed" }
         let included = group.indices.filter { !viewModel.metadataFieldRows[$0].isRemoved }.count
         return "\(included) of \(group.indices.count) included"
     }

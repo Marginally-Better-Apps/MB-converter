@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2 — 2026-12-31
+
+- Open a photo, video, or audio file in MB Converter from the share sheet of Photos, Files, and other apps.
+- Save results to Photos or Files with one button.
+- Turn videos into GIFs that fit a size limit, and see GIFs play before you share them.
+- Make a file fit for email, Discord, or WhatsApp.
+- Crop to common shapes, such as square, 4:5, and 9:16.
+- Meet target sizes more closely. Files that come out too big are converted again, and the result says so when a target can't be met.
+- Cancel a link download.
+- Read the clipboard only when you tap Clipboard, so iOS asks for permission only then.
+- Fix a Converting screen with no way out after leaving the app while a failed or interrupted conversion was asking to retry.
+- Fix Done on a History item discarding a separate conversion being edited on iPad.
+- Say when an audio export will be re-encoded, such as WAV to M4A, instead of promising original quality.
+- Show a larger preview on iPad in portrait, and make buttons and progress readable at large text sizes.
+
+Repository build: **1.2 (4)**.
+
 ## 1.1 — 2026-09-28
 
 - Export MP3, FLAC, Ogg/Vorbis, Opus, and WebM (VP9/Opus), and import AV1 video with the custom FFmpeg runtime.

@@ -78,22 +78,6 @@ enum MediaPreviewRenderer {
         }
     }
 
-    /// A bounded sample for clipboard waveforms. Avoid decoding an entire long recording for a small thumbnail.
-    /// The caller owns this WAV and removes it after sampling. Stereo preserves opposite-phase channels.
-    static func renderAudioThumbnailSample(sourceURL: URL) async throws -> URL {
-        try Task.checkCancellation()
-        let output = await cache.newURL(extension: "wav")
-        do {
-            let command = "-y -i \(FFmpegCommandRunner.quoted(sourceURL.path)) -vn -map 0:a:0 -af atrim=duration=12 -c:a pcm_s16le -ac 2 -ar 16000 -map_metadata -1 -map_chapters -1 \(FFmpegCommandRunner.quoted(output.path))"
-            try await FFmpegCommandRunner().run(command, duration: nil, progress: { _ in })
-            try Task.checkCancellation()
-            return output
-        } catch {
-            try? FileManager.default.removeItem(at: output)
-            throw error
-        }
-    }
-
     /// Creates a complete, seekable playback copy only when the native player cannot use the source.
     /// `forceFallback` also bypasses stream-copy after a native player reports a runtime decode failure.
     static func playablePreview(

@@ -26,6 +26,7 @@ struct MediaPreview: View {
     /// Optional fixed height for previews that have more room in their parent card.
     var preferredHeight: CGFloat? = nil
 
+    @Environment(\.accessibilityPlayAnimatedImages) private var playsAnimatedImages
     @State private var isShowingFullImage = false
     @State private var isShowingFullVideo = false
     @State private var isShowingFullAudio = false
@@ -61,6 +62,11 @@ struct MediaPreview: View {
         }
     }
 
+    /// GIFs play unless the person turned off Auto-Play Animated Images in Settings.
+    private var animationURL: URL? {
+        category == .animatedImage && playsAnimatedImages ? url : nil
+    }
+
     private var imagePreview: some View {
         Group {
             if case .ready(let image?) = imagePreviewState {
@@ -76,7 +82,8 @@ struct MediaPreview: View {
                                 rotation: mediaRotation,
                                 isMirrored: isMirrored,
                                 padding: compact ? 2 : 12,
-                                showsBorder: showsMediaBorder
+                                showsBorder: showsMediaBorder,
+                                animationURL: animationURL
                             )
                         }
                         .buttonStyle(.plain)
@@ -88,12 +95,13 @@ struct MediaPreview: View {
                             rotation: mediaRotation,
                             isMirrored: isMirrored,
                             padding: compact ? 2 : 12,
-                            showsBorder: showsMediaBorder
+                            showsBorder: showsMediaBorder,
+                            animationURL: animationURL
                         )
                     }
                 }
                 .fullScreenCover(isPresented: $isShowingFullImage) {
-                    FullImagePreview(image: image)
+                    FullImagePreview(image: image, animationURL: animationURL)
                 }
             } else if case .loading = imagePreviewState {
                 ProgressView().tint(Theme.textMuted)
@@ -299,6 +307,7 @@ private struct QuarterTurnImage: View {
     let isMirrored: Bool
     let padding: CGFloat
     let showsBorder: Bool
+    var animationURL: URL? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -311,6 +320,11 @@ private struct QuarterTurnImage: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
+
+                if let animationURL {
+                    AnimatedImageView(url: animationURL)
+                        .allowsHitTesting(false)
+                }
 
                 if showsBorder {
                     Rectangle()
@@ -393,6 +407,8 @@ struct CropEditorView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var playback = TrimVideoPlayback()
     @State private var liveCrop: CropRegion
+    @State private var editorHeight: CGFloat = .infinity
+    @State private var liveAspect: CropAspect
     @State private var liveRotation: MediaRotation
     @State private var liveIsMirrored: Bool
     @State private var liveAudioEdits: AudioEditSettings
@@ -454,9 +470,16 @@ struct CropEditorView: View {
             ?? CropRegion.fullFrame(source: initialDimensions)
             ?? CropRegion(x: 0, y: 0, width: 1, height: 1)
         _liveCrop = State(initialValue: initial)
+        _liveAspect = State(initialValue: .matching(cropRegion.wrappedValue, in: initialDimensions))
         _liveRotation = State(initialValue: initialRotation)
         _liveIsMirrored = State(initialValue: isMirrored.wrappedValue)
         _activeVideoURL = State(initialValue: url)
+    }
+
+    /// The controls scroll, so they give way to the media: when it is portrait, and on small screens.
+    private var controlsMaxHeight: CGFloat {
+        let isPortrait = editingSourceDimensions.height > editingSourceDimensions.width
+        return min(isPortrait ? 210 : 280, max(120, editorHeight * 0.36))
     }
 
     var body: some View {
@@ -464,6 +487,7 @@ struct CropEditorView: View {
             CropCanvasView(
                 sourceDimensions: editingSourceDimensions,
                 liveCrop: $liveCrop,
+                aspectRatio: liveAspect.ratio(for: editingSourceDimensions),
                 previewImage: previewImage,
                 rotation: liveRotation,
                 isMirrored: liveIsMirrored,
@@ -499,8 +523,7 @@ struct CropEditorView: View {
                                 .padding(.top, 12)
                                 .padding(.bottom, 12)
                             }
-                            // Portrait media needs the height more than the controls do.
-                            .frame(maxHeight: editingSourceDimensions.height > editingSourceDimensions.width ? 210 : 280)
+                            .frame(maxHeight: controlsMaxHeight)
                             .scrollBounceBehavior(.basedOnSize)
                         }
                     }
@@ -510,6 +533,7 @@ struct CropEditorView: View {
                         .padding(.bottom, 12)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { editorHeight = $0 }
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Edit")
             .navigationBarTitleDisplayMode(.inline)
@@ -557,6 +581,8 @@ struct CropEditorView: View {
                         .accessibilityValue(liveIsMirrored ? "On" : "Off")
                     }
 
+                    cropShapeMenu
+
                     Spacer()
 
                     Button {
@@ -587,7 +613,8 @@ struct CropEditorView: View {
                 previewImage = nil
             }
         }
-        .interactiveDismissDisabled(isSavingEdits)
+        // A swipe down must not throw away unsaved edits; Cancel and Done stay explicit.
+        .interactiveDismissDisabled(isSavingEdits || !undoHistory.isEmpty)
         .disabled(isSavingEdits)
         .overlay {
             if isSavingEdits {
@@ -618,13 +645,44 @@ struct CropEditorView: View {
         } message: {
             Text(trimErrorMessage)
         }
+        .task {
+            if category == .video { await PreviewAudioSession.configureForPlayback() }
+        }
         .onAppear {
-            if category == .video { PreviewAudioSession.configureForPlayback() }
             if liveCrop.clamped(to: editingSourceDimensions) == nil,
                let full = CropRegion.fullFrame(source: editingSourceDimensions) {
                 liveCrop = full
             }
         }
+    }
+
+    private var cropShapeMenu: some View {
+        Menu {
+            Picker("Crop Shape", selection: aspectBinding) {
+                ForEach(CropAspect.groups, id: \.self) { group in
+                    Section {
+                        ForEach(group) { Text($0.label).tag($0) }
+                    }
+                }
+            }
+        } label: {
+            Label("Crop Shape", systemImage: "aspectratio")
+                .foregroundStyle(liveAspect == .freeform ? Theme.text : Theme.tint)
+        }
+        .accessibilityLabel("Crop shape")
+        .accessibilityValue(liveAspect.label)
+    }
+
+    private var aspectBinding: Binding<CropAspect> {
+        Binding(get: { liveAspect }, set: { aspect in
+            Haptics.selection()
+            performUndoableEdit {
+                liveAspect = aspect
+                if let ratio = aspect.ratio(for: editingSourceDimensions) {
+                    liveCrop = liveCrop.reshaped(to: ratio, in: editingSourceDimensions)
+                }
+            }
+        })
     }
 
     private func updateVideoPreviewFrames() async {
@@ -1116,7 +1174,7 @@ struct CropEditorView: View {
 
     /// Add future editor values here so one undo restores the complete edit state.
     private var currentEditState: CropEditState {
-        CropEditState(crop: liveCrop, rotation: liveRotation, isMirrored: liveIsMirrored,
+        CropEditState(crop: liveCrop, aspect: liveAspect, rotation: liveRotation, isMirrored: liveIsMirrored,
                       trim: liveTrim, audioEdits: liveAudioEdits, videoSpeed: liveVideoSpeed,
                       keyPhotoTime: liveKeyPhotoTime)
     }
@@ -1154,6 +1212,7 @@ struct CropEditorView: View {
             return
         }
         liveCrop = previousState.crop
+        liveAspect = previousState.aspect
         liveRotation = previousState.rotation
         liveIsMirrored = previousState.isMirrored
         liveAudioEdits = previousState.audioEdits
@@ -1168,6 +1227,7 @@ struct CropEditorView: View {
             let currentDimensions = editingSourceDimensions
             liveCrop = liveCrop.rotatedClockwise(in: currentDimensions)
             liveRotation = liveRotation.nextClockwise
+            liveAspect = liveAspect.rotated
             if let clamped = liveCrop.clamped(to: editingSourceDimensions) {
                 liveCrop = clamped
             }
@@ -1177,6 +1237,7 @@ struct CropEditorView: View {
 
 private struct CropEditState: Hashable {
     let crop: CropRegion
+    let aspect: CropAspect
     let rotation: MediaRotation
     let isMirrored: Bool
     let trim: VideoTrimRange?
@@ -1248,6 +1309,8 @@ private struct CropVideoSurface: UIViewRepresentable {
 private struct CropCanvasView: View {
     let sourceDimensions: CGSize
     @Binding var liveCrop: CropRegion
+    /// Width over height to keep while resizing, or `nil` for any shape.
+    let aspectRatio: Double?
     let previewImage: UIImage?
     let rotation: MediaRotation
     let isMirrored: Bool
@@ -1422,7 +1485,15 @@ private struct CropCanvasView: View {
         if handle.movesTop { top = min(max(0, top + dy), bottom - minimumCropSize) }
         if handle.movesBottom { bottom = max(min(maxY, bottom + dy), top + minimumCropSize) }
 
-        return CropRegion(x: left, y: top, width: right - left, height: bottom - top)
+        let region = CropRegion(x: left, y: top, width: right - left, height: bottom - top)
+        guard let aspectRatio else { return region }
+        return region.constrained(
+            to: aspectRatio,
+            anchorX: handle.movesLeft ? 1 : handle.movesRight ? 0 : 0.5,
+            anchorY: handle.movesTop ? 1 : handle.movesBottom ? 0 : 0.5,
+            in: sourceDimensions,
+            minimumSize: minimumCropSize
+        )
     }
 }
 
@@ -1657,13 +1728,14 @@ private extension UIImage.Orientation {
 
 private struct FullImagePreview: View {
     let image: UIImage
+    var animationURL: URL? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
 
-            ZoomableImageView(image: image)
+            ZoomableImageView(image: image, animationURL: animationURL)
                 .ignoresSafeArea()
 
             Button {
@@ -2040,29 +2112,39 @@ private struct PlaybackPreparationView: View {
 }
 
 enum PreviewAudioSession {
-    static func configureForPlayback() {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .default)
-            // AVPlayer activates the session when playback starts, including
-            // when the user resumes a preview after returning to the app.
-        } catch {
-            DiagnosticsLog.shared.record(error: error, context: "Configure preview audio session")
-            assertionFailure("Unable to configure preview audio session: \(error)")
+    // Session changes can block on the system audio service. Keep them in
+    // playback order when moving quickly between the editor and its preview.
+    private static let queue = DispatchQueue(label: "converter.preview-audio", qos: .userInitiated)
+
+    @MainActor
+    static func configureForPlayback() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                do {
+                    // AVPlayer activates the session when playback starts.
+                    try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                } catch {
+                    DiagnosticsLog.shared.record(error: error, context: "Configure preview audio session")
+                }
+                continuation.resume()
+            }
         }
     }
 
     static func deactivate() {
-        do {
-            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        } catch {
-            DiagnosticsLog.shared.record(error: error, context: "Deactivate preview audio session")
+        queue.async {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                DiagnosticsLog.shared.record(error: error, context: "Deactivate preview audio session")
+            }
         }
     }
 }
 
 private struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
+    let animationURL: URL?
 
     func makeUIView(context: Context) -> UIScrollView {
         let scrollView = UIScrollView()
@@ -2094,7 +2176,16 @@ private struct ZoomableImageView: UIViewRepresentable {
     }
 
     func updateUIView(_ scrollView: UIScrollView, context: Context) {
-        context.coordinator.imageView.image = image
+        if let animationURL {
+            context.coordinator.animation.play(animationURL, in: context.coordinator.imageView)
+        } else {
+            context.coordinator.animation.stop()
+            context.coordinator.imageView.image = image
+        }
+    }
+
+    static func dismantleUIView(_ scrollView: UIScrollView, coordinator: Coordinator) {
+        coordinator.animation.stop()
     }
 
     func makeCoordinator() -> Coordinator {
@@ -2103,6 +2194,7 @@ private struct ZoomableImageView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
         let imageView = UIImageView()
+        let animation = ImageAnimation()
         weak var scrollView: UIScrollView?
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {

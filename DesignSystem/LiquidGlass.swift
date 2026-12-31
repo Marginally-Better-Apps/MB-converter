@@ -49,25 +49,29 @@ extension View {
 
     /// A bar pinned to the bottom edge. On iOS 26 the scroll edge effect
     /// softens content beneath it; earlier versions fade the canvas in.
-    @ViewBuilder
     func floatingBottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-        if #available(iOS 26.0, *) {
-            safeAreaBar(edge: .bottom) {
-                bar()
-            }
-        } else {
-            safeAreaInset(edge: .bottom, spacing: 0) {
-                bar()
-                    .background {
-                        LinearGradient(
-                            colors: [Theme.background.opacity(0), Theme.background.opacity(0.94), Theme.background],
-                            startPoint: .top,
-                            endPoint: .center
-                        )
-                        .ignoresSafeArea()
-                    }
+        Group {
+            if #available(iOS 26.0, *) {
+                safeAreaBar(edge: .bottom) {
+                    bar()
+                }
+            } else {
+                safeAreaInset(edge: .bottom, spacing: 0) {
+                    bar()
+                        .background {
+                            LinearGradient(
+                                colors: [Theme.background.opacity(0), Theme.background.opacity(0.94), Theme.background],
+                                startPoint: .top,
+                                endPoint: .center
+                            )
+                            .ignoresSafeArea()
+                        }
+                }
             }
         }
+        // These screens type only in alerts, whose keyboard would push the bar up the screen,
+        // sometimes for good when the screen opens while it is closing.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     /// Lets the tab bar collapse while reading long screens on iOS 26.
@@ -275,16 +279,17 @@ struct InfoStrip: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ViewThatFits(in: .horizontal) {
-                columns(fill: true)
+                columns(fill: true, padding: 12)
+                // Four facts are a tight fit on most iPhones; narrower gutters keep them all visible.
+                columns(fill: true, padding: 5)
                 ScrollView(.horizontal) {
-                    columns(fill: false)
+                    columns(fill: false, padding: 12)
                 }
-                .scrollIndicators(.hidden)
             }
         }
     }
 
-    private func columns(fill: Bool) -> some View {
+    private func columns(fill: Bool, padding: CGFloat) -> some View {
         HStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 {
@@ -305,7 +310,7 @@ struct InfoStrip: View {
                         .monospacedDigit()
                 }
                 .fixedSize()
-                .padding(.horizontal, 12)
+                .padding(.horizontal, padding)
                 .frame(maxWidth: fill ? .infinity : nil)
                 .accessibilityElement(children: .combine)
             }

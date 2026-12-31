@@ -35,7 +35,7 @@ enum VideoTrimmer {
             try Task.checkCancellation()
             return try await ImportService().validatedMediaFile(at: outputURL)
         } catch {
-            try? FileManager.default.removeItem(at: outputURL)
+            ImportStorage.remove(outputURL)
             throw error
         }
     }
@@ -76,7 +76,7 @@ enum VideoTrimmer {
             TempStorage.allowAccessWhileLocked(at: outputURL)
             return outputURL
         } catch {
-            try? FileManager.default.removeItem(at: outputURL)
+            ImportStorage.remove(outputURL)
             throw error
         }
     }

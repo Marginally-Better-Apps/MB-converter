@@ -168,7 +168,9 @@ struct AudioEditorView: View {
             }
         }
         .tint(Theme.tint)
-        .onAppear { PreviewAudioSession.configureForPlayback() }
+        // A swipe down must not throw away unsaved edits; Cancel and Done stay explicit.
+        .interactiveDismissDisabled(!undoHistory.isEmpty)
+        .task { await PreviewAudioSession.configureForPlayback() }
         .onChange(of: live) { _, _ in preview.invalidate() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { preview.pause() }

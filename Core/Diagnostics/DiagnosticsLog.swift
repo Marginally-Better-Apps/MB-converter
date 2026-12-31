@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 struct DiagnosticsLogEntry: Identifiable, Codable, Hashable, Sendable {
     enum Level: String, Codable, Hashable, Sendable {
         case session
+        /// A problem the app recovered from by itself. Exported in reports, but not shown as an error.
+        case notice
         case error
     }
 
@@ -146,6 +148,8 @@ final class DiagnosticsLog: @unchecked Sendable {
         )
     }
 
+    /// Name the recovery under a "Fallback" metadata key when the app can carry on without the
+    /// failed step. The event is then a notice, so routine fallbacks don't look like failures.
     func record(
         error: Error,
         context: String,
@@ -160,7 +164,7 @@ final class DiagnosticsLog: @unchecked Sendable {
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
         recordEvent(
-            level: .error,
+            level: metadata["Fallback"] == nil ? .error : .notice,
             context: context,
             message: error.localizedDescription,
             metadata: metadata,
@@ -205,7 +209,7 @@ final class DiagnosticsLog: @unchecked Sendable {
     func clearErrors() {
         lock.lock()
         defer { lock.unlock() }
-        cachedEntries.removeAll { $0.level == .error }
+        cachedEntries.removeAll { $0.level != .session }
         persistLocked()
     }
 

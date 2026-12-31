@@ -53,10 +53,9 @@ final class AudioConverter: Converter, @unchecked Sendable {
         try Task.checkCancellation()
         if isCancelled { throw ConversionError.cancelled }
 
-        let outputURL = TempStorage.url(for: config.outputFormat)
         let sourceBps = input.category == .video ? input.audioBitrate : input.bitrate
 
-        if Self.shouldRemux(input: input, config: config) {
+        if config.canAttemptStreamCopy(from: input) {
             do {
                 return try await remuxAudio(
                     input: input,
@@ -74,26 +73,73 @@ final class AudioConverter: Converter, @unchecked Sendable {
             }
         }
 
-        var bitrate = config.targetSizeBytes.map {
-            BitrateCalculator.audioBitrateKbps(targetBytes: $0, durationSec: duration)
-        } ?? 192
-        if let override = config.preferredAudioBitrateKbps {
-            bitrate = override
-        }
-
-        let maxKbps: Int
-        if config.outputFormat == .m4a || config.outputFormat == .aac {
-            maxKbps = AudioExportParameters.maxAACKbps
-        } else {
-            maxKbps = BitrateCalculator.maximumAudioEncodeKbps(for: config.outputFormat)
-        }
-        bitrate = BitrateCalculator.capAudioEncodeKbps(
-            requested: bitrate,
-            sourceBps: sourceBps,
-            maximumKbps: maxKbps
+        let target = config.outputFormat.isLossy && !config.prefersRemuxWhenPossible
+            && config.preferredAudioBitrateKbps == nil ? config.targetSizeBytes : nil
+        let bitrate = AudioExportParameters.bitrateKbps(
+            format: config.outputFormat, sourceBps: sourceBps, duration: duration,
+            targetBytes: target, preferSourceQuality: config.prefersRemuxWhenPossible,
+            override: config.preferredAudioBitrateKbps
         )
-        bitrate = max(Self.minimumSupportedBitrateKbps(for: config.outputFormat), bitrate)
+        return try await Self.encodeToFit(
+            target: target, bitrate: bitrate, minimum: AudioExportParameters.minimumBitrateKbps(for: config.outputFormat),
+            onRetry: { encodingStats?(FFmpegEncodingDisplayStats(refittingBytes: $0)) }
+        ) { rate in
+            if self.isCancelled { throw ConversionError.cancelled }
+            return try await self.encode(
+                input: input, config: config, bitrate: rate, duration: duration,
+                progress: progress, encodingStats: encodingStats
+            )
+        }
+    }
 
+    /// VBR and container metadata can push a completed file over its budget.
+    /// Each retry must drop at least one rate, so even an impossible limit terminates.
+    static func encodeToFit(
+        target: Int64?, bitrate: Int, minimum: Int, onRetry: (Int64) -> Void,
+        encode: (Int) async throws -> ConversionResult
+    ) async throws -> ConversionResult {
+        try Task.checkCancellation()
+        var rate = bitrate
+        var best = try await encode(rate)
+        guard let target, target > 0 else { return best }
+
+        while best.sizeOnDisk > target && rate > minimum {
+            let adjusted = Double(rate) * Double(target) / Double(best.sizeOnDisk)
+            let rates = BitrateCalculator.standardAudioBitrates
+            rate = rates.last { $0 < rate && $0 >= minimum && Double($0) <= adjusted } ?? minimum
+            onRetry(target)
+            do {
+                try Task.checkCancellation()
+                let candidate = try await encode(rate)
+                if candidate.sizeOnDisk < best.sizeOnDisk {
+                    try? FileManager.default.removeItem(at: best.url)
+                    best = candidate
+                } else {
+                    try? FileManager.default.removeItem(at: candidate.url)
+                }
+            } catch {
+                if Task.isCancelled || isCancellation(error) {
+                    try? FileManager.default.removeItem(at: best.url)
+                    throw ConversionError.cancelled
+                }
+                // Some codec and channel combinations reject the lower rate.
+                // Keep the usable result and let Results explain the excess.
+                DiagnosticsLog.shared.record(error: error, context: "Retry audio at a lower bitrate")
+                break
+            }
+        }
+        return best
+    }
+
+    private func encode(
+        input: MediaFile,
+        config: ConversionConfig,
+        bitrate: Int,
+        duration: TimeInterval,
+        progress: @escaping @Sendable (Double) -> Void,
+        encodingStats: (@Sendable (FFmpegEncodingDisplayStats) -> Void)?
+    ) async throws -> ConversionResult {
+        let outputURL = TempStorage.url(for: config.outputFormat)
         // Select FFmpeg before asking AVFoundation to open the input. Ogg/Opus,
         // WebM and other supported FFmpeg containers may have no Apple audio track.
         if !config.audioEdits.isIdentity
@@ -439,18 +485,6 @@ final class AudioConverter: Converter, @unchecked Sendable {
         }
     }
 
-    private static func minimumSupportedBitrateKbps(for format: OutputFormat) -> Int {
-        switch format {
-        case .m4a:
-            // Prevent invalid very-low AAC bitrates that can fail on iOS encoders.
-            return 64
-        case .wav:
-            return 1
-        default:
-            return 1
-        }
-    }
-
     private struct NativeAudioSettings {
         let fileType: AVFileType
         let readerOutput: [String: Any]
@@ -483,7 +517,7 @@ final class AudioConverter: Converter, @unchecked Sendable {
             AVLinearPCMIsNonInterleaved: true
         ]
         let aacBitsPerSec: Int = {
-            let minimumKbps = minimumSupportedBitrateKbps(for: format)
+            let minimumKbps = AudioExportParameters.minimumBitrateKbps(for: format)
             let rawKbps = max(minimumKbps, bitrateKbps ?? 192)
             let maximumKbps = BitrateCalculator.maximumAudioEncodeKbps(for: format)
             return min(maximumKbps * 1000, max(minimumKbps * 1000, rawKbps * 1000))
@@ -542,16 +576,6 @@ final class AudioConverter: Converter, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return cancelled
-    }
-
-    private static func shouldRemux(input: MediaFile, config: ConversionConfig) -> Bool {
-        config.prefersRemuxWhenPossible
-            && config.audioEdits.isIdentity
-            && config.outputFormat.category == .audio
-            && config.outputFormat.canRemuxStandaloneAudioCodec(
-                input.audioCodec,
-                inputContainer: input.containerFormat
-            )
     }
 
     private static func isCancellation(_ error: Error) -> Bool {

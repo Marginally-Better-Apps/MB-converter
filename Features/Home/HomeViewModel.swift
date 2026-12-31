@@ -10,61 +10,29 @@ final class HomeViewModel {
     var isImporting = false
     var errorMessage: String?
     var remoteDownloadProgress: RemoteDownloadProgress?
+    private var downloadTask: Task<MediaFile?, Never>?
 
     private let importService = ImportService()
 
-    /// Short label (e.g. "JPEG", "M4A") for supported clipboard content; `nil` disables the paste control.
-    var pasteboardImportLabel: String?
-    var pasteboardImportFileExtension: String?
-    var pasteboardPreviewThumbnail: UIImage?
-    var pasteboardFileSizeBytes: Int64?
-    var pasteboardDuration: TimeInterval?
-    private var lastSeenPasteboardChangeCount: Int
-    private var lastPreviewPasteboardChangeCount: Int?
-    private var pasteboardPreviewTask: Task<Void, Never>?
+    /// Short label (e.g. "JPEG", "M4A") for the media the clipboard advertises; `nil` disables the paste control.
+    /// Nothing is read until the user taps it, because reading shows the system paste prompt.
+    private(set) var pasteboardImportLabel: String?
+    /// The user declined the system paste prompt for this clipboard item.
+    private(set) var isPasteboardAccessDenied = false
+    private var lastSeenPasteboardChangeCount: Int?
 
     init() {
-        lastSeenPasteboardChangeCount = UIPasteboard.general.changeCount
-        refreshPasteboard()
+        refreshPasteboardIfNeeded()
     }
 
-    func refreshPasteboard() {
-        let changeCount = UIPasteboard.general.changeCount
-        lastSeenPasteboardChangeCount = changeCount
-        guard lastPreviewPasteboardChangeCount != changeCount else { return }
-        let candidateLabel = importService.pasteboardImportLabel()
-        // Advertised types are only candidates. Keep paste disabled until the
-        // provider actually supplies a readable representation.
-        pasteboardImportLabel = nil
-        pasteboardImportFileExtension = nil
-        lastPreviewPasteboardChangeCount = changeCount
-        pasteboardPreviewTask?.cancel()
-        pasteboardPreviewThumbnail = nil
-        pasteboardFileSizeBytes = nil
-        pasteboardDuration = nil
-        guard candidateLabel != nil else { return }
-
-        pasteboardPreviewTask = Task { [weak self] in
-            guard let self else { return }
-            let preview = await self.importService.pasteboardPreview(forChangeCount: changeCount)
-            guard !Task.isCancelled,
-                  UIPasteboard.general.changeCount == changeCount else { return }
-            if let fileExtension = preview.readableFileExtension {
-                self.pasteboardImportLabel = fileExtension.uppercased()
-                self.pasteboardImportFileExtension = fileExtension
-            }
-            self.pasteboardPreviewThumbnail = preview.thumbnail
-            self.pasteboardFileSizeBytes = preview.fileSizeBytes
-            self.pasteboardDuration = preview.duration
-        }
-    }
-
-    /// `UIPasteboard.changedNotification` can occasionally be delayed/missed until user interaction.
-    /// Polling `changeCount` gives us immediate UI updates while Home is visible.
+    /// Runs on clipboard notifications, on activation, and on a timer while Home is visible,
+    /// because `UIPasteboard.changedNotification` can be delayed or missed.
     func refreshPasteboardIfNeeded() {
-        let current = UIPasteboard.general.changeCount
-        guard current != lastSeenPasteboardChangeCount else { return }
-        refreshPasteboard()
+        let changeCount = UIPasteboard.general.changeCount
+        guard changeCount != lastSeenPasteboardChangeCount else { return }
+        lastSeenPasteboardChangeCount = changeCount
+        pasteboardImportLabel = importService.pasteboardMediaLabel()
+        isPasteboardAccessDenied = false
     }
 
     func importFromPhotos(_ item: PhotosPickerItem) async -> MediaFile? {
@@ -85,25 +53,51 @@ final class HomeViewModel {
         }
     }
 
+    /// Imports what the share extension left behind, if anything. A file that can't be used is not offered again.
+    func importSharedFile(from inbox: SharedImportInbox? = .shared) async -> MediaFile? {
+        guard !isImporting, let inbox, let url = inbox.pendingFile else { return nil }
+        return await importFile(
+            context: "Import from share sheet",
+            metadata: ["Shared file": url.lastPathComponent]
+        ) {
+            defer { inbox.clear() }
+            return try importService.importSharedFile(at: url)
+        }
+    }
+
     func importFromPasteboard() async -> MediaFile? {
         let changeCount = UIPasteboard.general.changeCount
+        var isDenied = false
         let media = await importFile(context: "Import from clipboard") {
-            try await importService.importFromPasteboard()
+            do {
+                return try await importService.importFromPasteboard()
+            } catch ImportError.pasteNotAllowed {
+                isDenied = true
+                throw ImportError.pasteNotAllowed
+            }
         }
-        if media == nil, UIPasteboard.general.changeCount == changeCount {
-            // A provider can become unavailable after the preview. Don't keep
-            // offering the same failed clipboard item until it is copied again.
-            pasteboardPreviewTask?.cancel()
+        guard UIPasteboard.general.changeCount == changeCount else { return media }
+        isPasteboardAccessDenied = isDenied
+        if media == nil, !isDenied {
+            // Advertised types are only candidates. Don't keep offering an item
+            // that couldn't be read until something else is copied.
             pasteboardImportLabel = nil
-            pasteboardImportFileExtension = nil
-            pasteboardPreviewThumbnail = nil
-            pasteboardFileSizeBytes = nil
-            pasteboardDuration = nil
         }
         return media
     }
 
     func importFromRemoteLink(_ linkString: String) async -> MediaFile? {
+        let task = Task { await downloadRemoteLink(linkString) }
+        downloadTask = task
+        defer { downloadTask = nil }
+        return await task.value
+    }
+
+    func cancelDownload() {
+        downloadTask?.cancel()
+    }
+
+    private func downloadRemoteLink(_ linkString: String) async -> MediaFile? {
         remoteDownloadProgress = RemoteDownloadProgress(bytesReceived: 0, totalBytes: nil)
         let parsedURL = URL(string: linkString.trimmingCharacters(in: .whitespacesAndNewlines))
         let source = [parsedURL?.scheme, parsedURL?.host]
@@ -142,17 +136,23 @@ final class HomeViewModel {
                 if media.category == .image, let movieURL = await livePhotoMovie?() {
                     media = media.attachingLivePhoto(movieURL: movieURL)
                 }
+                try Task.checkCancellation()
                 Haptics.success()
                 return media
             } catch {
                 // Imported picker/provider files are app-owned copies. Remove a
                 // potentially very large copy when validation cannot use it.
-                try? FileManager.default.removeItem(at: url)
+                ImportStorage.remove(url)
                 throw error
             }
+        } catch is CancellationError {
+            return nil
         } catch {
             errorMessage = error.localizedDescription
-            DiagnosticsLog.shared.record(error: error, context: context, metadata: metadata)
+            // Declining the paste prompt is a choice, not a fault to report.
+            if case ImportError.pasteNotAllowed = error {} else {
+                DiagnosticsLog.shared.record(error: error, context: context, metadata: metadata)
+            }
             Haptics.error()
             return nil
         }

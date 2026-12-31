@@ -40,12 +40,20 @@ final class ConversionBackgroundTests: XCTestCase {
             let platform = FakeBackgroundPlatform()
             platform.available = available
             let warnings = FakeWarnings()
-            let controller = ConversionBackgroundController(platform: platform, notifications: warnings)
+            var clock = Date(timeIntervalSince1970: 1_000)
+            let controller = ConversionBackgroundController(platform: platform, notifications: warnings, now: { clock })
             var modes: [ConversionBackgroundMode] = []
             controller.start(id: UUID(), title: "x", subtitle: "Preparing", ready: { modes.append($0) }, expired: {})
             if available { platform.failed?(); platform.failed?() }
             XCTAssertEqual(modes, [.limited])
             XCTAssertEqual(platform.begins, 1)
+            // A quick conversion finishes without a prompt; a longer one asks once.
+            clock.addTimeInterval(4)
+            controller.tick()
+            XCTAssertEqual(warnings.permissionRequests, 0)
+            clock.addTimeInterval(1)
+            controller.tick()
+            controller.tick()
             XCTAssertEqual(warnings.permissionRequests, 1)
             let late = FakeContinuedTask()
             platform.launched?(late)

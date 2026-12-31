@@ -125,6 +125,8 @@ struct RemoteImportTests {
             let url = try await downloader.download("https://example.test/\(path)") { updates.append($0) }
             defer { try? FileManager.default.removeItem(at: url) }
             require(url.pathExtension == "png", "Wrong inferred extension: \(path)")
+            let expectedName = ["disposition": "tiny image.png", "redirect.php": "tiny.png", "download.php": "download.png"][path] ?? path
+            require(url.lastPathComponent == expectedName, "Lost the file's name: \(path) became \(url.lastPathComponent)")
             try require(Data(contentsOf: url) == FixtureURLProtocol.png, "Download changed bytes: \(path)")
             let media = try await MediaInspector.inspect(url: url)
             require(media.category == .image && media.dimensions == CGSize(width: 1, height: 1), "Tiny valid image must remain importable")
@@ -157,7 +159,7 @@ struct RemoteImportTests {
         do {
             _ = try await cancelled.value
             fatalError("Cancelled download returned an input")
-        } catch is CancellationError {} catch ImportError.networkFailed {} // URLSession may report URLError.cancelled.
+        } catch is CancellationError {}
         try require(importFiles() == beforeCancellation, "Cancelled download left a partial import")
 
         // The optional host FFmpeg framework exercises the real AVI/WebM fallback.

@@ -2,6 +2,7 @@ import AVFoundation
 import UIKit
 import SwiftUI
 import AVKit
+import ImageIO
 import XCTest
 @testable import Converter
 
@@ -329,6 +330,31 @@ final class NativeConversionLifecycleTests: XCTestCase {
         XCTAssertGreaterThan(result.sizeOnDisk, 0)
         XCTAssertGreaterThan(result.duration ?? 0, 1)
         XCTAssertEqual(result.dimensions, CGSize(width: 160, height: 96))
+    }
+
+    func testVideoBecomesAnEditedLoopingGIF() async throws {
+        let source = try await makeVideo()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let baseline = try conversionFiles()
+        let media = try await MediaInspector.inspect(url: source)
+        var config = ConversionConfig(outputFormat: .gif, targetFPS: 12)
+        config.mediaRotation = .clockwise90
+        config.videoSpeed = 2
+        // The crop is measured on the turned picture.
+        config.cropRegion = CropRegion(x: 0, y: 0, width: 96, height: 80)
+        let result = try await ConversionRouter.converter(for: media, config: config).convert(
+            input: media, config: config, progress: { _ in }, encodingStats: nil
+        )
+        defer { try? FileManager.default.removeItem(at: result.url) }
+        XCTAssertEqual(result.outputFormat, .gif)
+        XCTAssertEqual(result.dimensions, CGSize(width: 96, height: 80))
+        XCTAssertEqual(try XCTUnwrap(result.duration), 1, accuracy: 0.15)
+        let image = try XCTUnwrap(CGImageSourceCreateWithURL(result.url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(image), 12, accuracy: 1)
+        let properties = CGImageSourceCopyProperties(image, nil) as? [CFString: Any]
+        let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        XCTAssertEqual(gif?[kCGImagePropertyGIFLoopCount] as? Int, 0, "Loops forever")
+        XCTAssertEqual(try conversionFiles(), baseline.union([result.url]), "Palettes and rejected attempts are deleted")
     }
 
     func testContinuedProcessingRegistrationOnPhysicalDevice() async throws {
